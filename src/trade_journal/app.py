@@ -186,14 +186,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "hasGeminiKey": bool(ai.get_api_key()),
             "hasAgyCli": bool(ai.find_agy_bin()),
             "hasGeminiCli": bool(ai.find_gemini_cli_bin()),
+            "hasAlpacaOvernight": market.has_alpaca_overnight(),
             "aiProvider": ai.resolve_provider(),
             "aiModels": ai.get_model_config(),
         }
 
     @app.get("/api/candles")
-    def api_candles(symbol: str = "SPX", interval: str = "15m", force: bool = False) -> dict[str, Any]:
+    def api_candles(symbol: str = "SPX", interval: str = "15m", force: bool = False, extended: bool = True) -> dict[str, Any]:
         try:
-            return market.get_candles(conn, symbol, interval, force=force)
+            return market.get_candles(conn, symbol, interval, force=force, extended=extended)
         except market.MarketError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -813,8 +814,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, **morning.build_morning_summary(conn, force=force)}
 
     @app.get("/api/morning/charts")
-    def api_morning_charts(interval: str = "4h", section: str = "", force: bool = False) -> dict[str, Any]:
-        return {"ok": True, **morning.build_morning_charts(conn, interval=interval, section=section, force=force)}
+    def api_morning_charts(interval: str = "4h", section: str = "", force: bool = False, extended: bool = True) -> dict[str, Any]:
+        return {"ok": True, **morning.build_morning_charts(conn, interval=interval, section=section, force=force, extended=extended)}
 
     @app.get("/api/plans/today")
     def api_plan_today(plan_date: str = "") -> dict[str, Any]:

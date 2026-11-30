@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from . import db
+
+US_EASTERN = ZoneInfo("America/New_York")
 
 # 常用别名 → Yahoo Finance 标准代码
 SYMBOL_ALIASES: dict[str, tuple[str, str]] = {
@@ -210,10 +214,81 @@ def parse_slash_command(raw: str) -> dict[str, Any]:
     }
 
 
-def _aggregate_4h(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def is_us_equity_symbol(yahoo_sym: str) -> bool:
+    """判断是否为美股现货/ETF（区别于指数 ^、期货 =F、加密 -USD、韩/港/A股后缀）。"""
+    s = (yahoo_sym or "").strip().upper()
+    if not s or s.startswith("^") or s.endswith("=F") or "-USD" in s:
+        return False
+    if "." in s and not s.endswith(".B") and not s.endswith(".A"):
+        return False
+    return True
+
+
+def has_alpaca_overnight() -> bool:
+    return bool((os.environ.get("ALPACA_API_KEY") or "").strip() and (os.environ.get("ALPACA_SECRET_KEY") or "").strip())
+
+
+def _clean_extended_spikes(bars: list[dict[str, Any]], *, is_us_equity: bool = True) -> list[dict[str, Any]]:
+    """清洗美股盘前/盘后 V=0 异常毛刺（保留真实财报跳空与盘中正常波动）：
+    1) 孤立假跳空棒：V=0 且相对前收偏离 >=3%，而紧邻下一根立刻回到前收 ±1.5% 内 → 剔除；
+    2) 孤立假插针影线：V=0 且上下影线超出实体 >=2.5% → 将假影线收回到实体边界。
+    """
+    if not is_us_equity or len(bars) < 2:
+        return bars
+    ordered = sorted(bars, key=lambda b: int(b["time"]))
+    cleaned: list[dict[str, Any]] = []
+    n = len(ordered)
+    for i, raw in enumerate(ordered):
+        b = dict(raw)
+        vol = float(b.get("volume") or 0.0)
+        if vol <= 0.0 and i > 0:
+            prev_c = float(cleaned[-1]["close"]) if cleaned else float(ordered[i - 1]["close"])
+            if prev_c > 0:
+                if i + 1 < n:
+                    next_o = float(ordered[i + 1]["open"])
+                    reverts = abs(next_o - prev_c) / prev_c <= 0.015
+                    close_dev = abs(float(b["close"]) - prev_c) / prev_c
+                    open_dev = abs(float(b["open"]) - prev_c) / prev_c
+                    if reverts and (close_dev >= 0.03 or open_dev >= 0.03):
+                        continue
+
+                body_hi = max(float(b["open"]), float(b["close"]))
+                body_lo = min(float(b["open"]), float(b["close"]))
+                if body_hi > 0 and (float(b["high"]) - body_hi) / body_hi >= 0.025:
+                    b["high"] = body_hi
+                if body_lo > 0 and (body_lo - float(b["low"])) / body_lo >= 0.025:
+                    b["low"] = body_lo
+        cleaned.append(b)
+    return cleaned
+
+
+def _filter_rth_bars(bars: list[dict[str, Any]], interval: str, yahoo_sym: str) -> list[dict[str, Any]]:
+    """仅保留美股常规盘中时段（09:30–16:00 ET；4h 模式保留 08:00 与 12:00 ET 常规主盘段）。"""
+    if interval not in INTRADAY_INTERVALS or not is_us_equity_symbol(yahoo_sym):
+        return bars
+    out: list[dict[str, Any]] = []
+    for b in bars:
+        dt_et = datetime.fromtimestamp(int(b["time"]), tz=US_EASTERN)
+        if interval == "4h":
+            if dt_et.hour in (8, 9, 10, 11, 12, 13, 14, 15):
+                out.append(b)
+        else:
+            mins = dt_et.hour * 60 + dt_et.minute
+            if 9 * 60 + 30 <= mins < 16 * 60:
+                out.append(b)
+    return out if len(out) >= 2 else bars
+
+
+def _aggregate_4h(bars: list[dict[str, Any]], *, align_et: bool = False) -> list[dict[str, Any]]:
     buckets: dict[int, dict[str, Any]] = {}
     for b in bars:
-        bt = (int(b["time"]) // 14400) * 14400
+        ts = int(b["time"])
+        if align_et:
+            dt_et = datetime.fromtimestamp(ts, tz=US_EASTERN)
+            aligned = dt_et.replace(hour=(dt_et.hour // 4) * 4, minute=0, second=0, microsecond=0)
+            bt = int(aligned.timestamp())
+        else:
+            bt = (ts // 14400) * 14400
         if bt not in buckets:
             buckets[bt] = {
                 "time": bt,
@@ -221,24 +296,26 @@ def _aggregate_4h(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "high": b["high"],
                 "low": b["low"],
                 "close": b["close"],
-                "volume": b["volume"],
+                "volume": b.get("volume", 0.0),
             }
         else:
             cur = buckets[bt]
             cur["high"] = max(cur["high"], b["high"])
             cur["low"] = min(cur["low"], b["low"])
             cur["close"] = b["close"]
-            cur["volume"] += b["volume"]
+            cur["volume"] += b.get("volume", 0.0)
     return [buckets[k] for k in sorted(buckets.keys())]
 
 
-def _normalize_bars(bars: list[dict[str, Any]], interval: str) -> list[dict[str, Any]]:
-    """按周期对齐时间戳并去重，防止盘中实时跳动时间戳在 SQLite 里堆积成重复条形码蜡烛。"""
+def _normalize_bars(bars: list[dict[str, Any]], interval: str, *, is_us_equity: bool = False) -> list[dict[str, Any]]:
+    """按周期对齐时间戳、清洗盘外异常毛刺并去重，防止实时跳动时间戳在 SQLite 里堆积成重复条形码蜡烛。"""
     if not bars:
         return []
     ordered = sorted(bars, key=lambda b: int(b["time"]))
+    if interval in INTRADAY_INTERVALS and is_us_equity:
+        ordered = _clean_extended_spikes(ordered, is_us_equity=True)
     if interval == "4h":
-        return _aggregate_4h(ordered)
+        return _aggregate_4h(ordered, align_et=is_us_equity)
 
     buckets: dict[int, dict[str, Any]] = {}
     if interval == "1d":
@@ -290,6 +367,72 @@ def _normalize_bars(bars: list[dict[str, Any]], interval: str) -> list[dict[str,
             cur["close"] = b["close"]
             cur["volume"] = max(cur["volume"], b.get("volume", 0.0))
     return [buckets[k] for k in sorted(buckets.keys())]
+
+
+def _fetch_alpaca_overnight_bars(symbol: str, interval: str) -> list[dict[str, Any]]:
+    """可选：若配置了免费 Alpaca Data API Key，拉取 Blue Ocean ATS 夜盘（20:00–04:00 ET）K 线补齐 24 小时连续图。"""
+    api_key = (os.environ.get("ALPACA_API_KEY") or "").strip()
+    secret_key = (os.environ.get("ALPACA_SECRET_KEY") or "").strip()
+    if not api_key or not secret_key or interval not in INTRADAY_INTERVALS:
+        return []
+
+    tf_map = {"5m": "5Min", "15m": "15Min", "30m": "30Min", "1h": "1Hour", "4h": "1Hour"}
+    days_map = {"5m": 5, "15m": 25, "30m": 30, "1h": 60, "4h": 120}
+    tf = tf_map.get(interval)
+    if not tf:
+        return []
+
+    now_utc = datetime.now(timezone.utc)
+    # 免费层延迟 15 分钟，end 退后 16 分钟避免触发付费实时订阅校验错误
+    end_dt = now_utc - timedelta(minutes=16)
+    start_dt = end_dt - timedelta(days=days_map[interval])
+    try:
+        r = httpx.get(
+            "https://data.alpaca.markets/v2/stocks/bars",
+            params={
+                "symbols": symbol,
+                "timeframe": tf,
+                "start": start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "feed": "boats",
+                "limit": 10000,
+            },
+            headers={
+                "APCA-API-KEY-ID": api_key,
+                "APCA-API-SECRET-KEY": secret_key,
+            },
+            timeout=10.0,
+        )
+        if r.status_code >= 400:
+            return []
+        raw_bars = ((r.json().get("bars") or {}).get(symbol)) or []
+    except (httpx.HTTPError, ValueError):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for item in raw_bars:
+        t_raw = str(item.get("t") or "")
+        if not t_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(t_raw.replace("Z", "+00:00"))
+            dt_et = dt.astimezone(US_EASTERN)
+            # 仅取夜盘 20:00–04:00 ET，与 Yahoo 04:00–20:00 ET 无缝拼接
+            if not (dt_et.hour >= 20 or dt_et.hour < 4):
+                continue
+            out.append(
+                {
+                    "time": int(dt.timestamp()),
+                    "open": round(float(item["o"]), 4),
+                    "high": round(float(item["h"]), 4),
+                    "low": round(float(item["l"]), 4),
+                    "close": round(float(item["c"]), 4),
+                    "volume": float(item.get("v") or 0.0),
+                }
+            )
+        except (KeyError, ValueError, TypeError):
+            continue
+    return out
 
 
 def fetch_yahoo_candles(symbol: str, interval: str = "15m", range_str: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -369,7 +512,13 @@ def fetch_yahoo_candles(symbol: str, interval: str = "15m", range_str: str = "")
             }
         )
 
-    bars = _normalize_bars(bars, iv)
+    us_eq = is_us_equity_symbol(fetch_sym)
+    if is_intraday and us_eq and has_alpaca_overnight():
+        overnight_bars = _fetch_alpaca_overnight_bars(fetch_sym, iv)
+        if overnight_bars:
+            bars.extend(overnight_bars)
+
+    bars = _normalize_bars(bars, iv, is_us_equity=us_eq)
 
     if not bars:
         raise MarketError(f"{sym} ({iv}) 暂无有效 K 线数据")
@@ -395,7 +544,8 @@ def save_candles(
     replace_overlap: bool = True,
 ) -> int:
     sym, default_y, _ = normalize_symbol(symbol)
-    clean_bars = _normalize_bars(bars, interval)
+    target_y = yahoo_sym or default_y
+    clean_bars = _normalize_bars(bars, interval, is_us_equity=is_us_equity_symbol(target_y))
     with db.DB_LOCK:
         if replace_overlap and clean_bars:
             min_ts = min(int(b["time"]) for b in clean_bars)
@@ -429,6 +579,7 @@ def get_candles(
     *,
     force: bool = False,
     allow_network: bool = True,
+    extended: bool = True,
 ) -> dict[str, Any]:
     """SQLite 缓存优先；未命中或过期时自动拉取并落盘。"""
     sym, yahoo_sym, label = normalize_symbol(symbol)
@@ -472,6 +623,7 @@ def get_candles(
     if not rows:
         raise MarketError(f"本地库里暂无 {sym} ({iv}) 数据，请检查代码或点击刷新行情")
 
+    effective_yahoo = meta_row["yahoo_sym"] if meta_row else yahoo_sym
     candles = [
         {
             "time": int(r["ts"]),
@@ -483,6 +635,11 @@ def get_candles(
         }
         for r in rows
     ]
+    if iv in INTRADAY_INTERVALS and is_us_equity_symbol(effective_yahoo):
+        candles = _clean_extended_spikes(candles, is_us_equity=True)
+        if not extended:
+            candles = _filter_rth_bars(candles, iv, effective_yahoo)
+
     last = candles[-1]
     prev = candles[-2] if len(candles) >= 2 else last
     chg = last["close"] - prev["close"]
@@ -490,9 +647,10 @@ def get_candles(
 
     return {
         "symbol": sym,
-        "yahooSymbol": meta_row["yahoo_sym"] if meta_row else yahoo_sym,
+        "yahooSymbol": effective_yahoo,
         "label": label,
         "interval": iv,
+        "extended": extended,
         "currency": meta_row["currency"] if meta_row else "USD",
         "exchange": meta_row["exchange"] if meta_row else "",
         "source": source,
@@ -512,6 +670,7 @@ def prefetch_candles_batch(
     *,
     force: bool = False,
     allow_network: bool = True,
+    extended: bool = True,
     max_workers: int = 10,
 ) -> dict[str, dict[str, Any]]:
     """并发拉取多标的 K 线（仅网络请求进线程池，SQLite 读写全部留在主线程），命中本地缓存直接秒返。"""
@@ -567,7 +726,7 @@ def prefetch_candles_batch(
     out: dict[str, dict[str, Any]] = {}
     for sym in norm_list:
         try:
-            out[sym] = get_candles(conn, sym, iv, force=False, allow_network=False)
+            out[sym] = get_candles(conn, sym, iv, force=False, allow_network=False, extended=extended)
         except MarketError:
             continue
     return out

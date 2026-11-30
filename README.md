@@ -368,7 +368,7 @@ with httpx.Client(base_url=BASE, timeout=15.0) as client:
 PYTHONPATH=src python3 -m pytest -v
 ```
 
-测试预期全部通过（`12 passed`）。
+测试预期全部通过（`13 passed`）。
 
 ---
 

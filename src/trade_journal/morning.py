@@ -518,6 +518,7 @@ def build_morning_charts(
     section: str = "",
     force: bool = False,
     allow_network: bool = True,
+    extended: bool = True,
 ) -> dict[str, Any]:
     """返回指定周期（4h / 1wk / 15m / 1d）的所有分组 K 线数据，用于整页网格肉眼扫图。"""
     iv = interval if interval in INTERVAL_BAR_LIMITS else "4h"
@@ -525,7 +526,7 @@ def build_morning_charts(
 
     target_sections = [s for s in MORNING_SECTIONS if not section or s["id"] == section]
     syms = [it["symbol"] for s in target_sections for it in s["items"]]
-    data_map = market.prefetch_candles_batch(conn, syms, iv, force=force, allow_network=allow_network)
+    data_map = market.prefetch_candles_batch(conn, syms, iv, force=force, allow_network=allow_network, extended=extended)
 
     # 如果还要标注昨日日线涨跌幅，顺便从本地日线缓存读取（不触发网络）
     daily_cache = market.prefetch_candles_batch(conn, syms, "1d", force=False, allow_network=False)
@@ -598,6 +599,7 @@ def build_morning_charts(
     chart_times = sorted([d.get("fetchedAt") for d in data_map.values() if d and d.get("fetchedAt")])
     return {
         "interval": iv,
+        "extended": extended,
         "fetchedAt": db.now_iso(),
         "lastUpdatedAt": chart_times[-1] if chart_times else db.now_iso(),
         "sections": sections_out,

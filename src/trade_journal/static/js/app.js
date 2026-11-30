@@ -72,6 +72,7 @@
     aiModels: { fast: 'gemini-3.8-flash', pro: 'gemini-4-neon', proThinking: 'high' },
     morningInterval: '4h',
     morningEma: true,
+    morningExt: true,
     morningSummary: null,
     morningChartsCache: {},
     morningLoaded: false,
@@ -1320,19 +1321,24 @@
     wrap.querySelectorAll('.mc-chart-el').forEach((el) => morningObserver.observe(el));
   }
 
+  function morningCacheKey(interval = S.morningInterval) {
+    return `${interval}:${S.morningExt ? 'ext' : 'rth'}`;
+  }
+
   async function loadMorningCharts(interval = S.morningInterval, { force = false } = {}) {
     S.morningInterval = interval;
     document.querySelectorAll('#morningIvSeg [data-miv]').forEach((b) => {
       b.classList.toggle('on', b.dataset.miv === interval);
     });
-    if (!force && S.morningChartsCache[interval]) {
-      renderMorningSections(S.morningChartsCache[interval]);
+    const ckey = morningCacheKey(interval);
+    if (!force && S.morningChartsCache[ckey]) {
+      renderMorningSections(S.morningChartsCache[ckey]);
       return;
     }
     $('morningSections').innerHTML = `<div class="morning-skeleton">正在并发加载全部 48 个标的的 <strong>${esc(interval)}</strong> K 线（首次拉取约 3–5 秒，之后本地缓存秒开）…</div>`;
     try {
-      const res = await api('GET', `/api/morning/charts?interval=${encodeURIComponent(interval)}&force=${force ? 'true' : 'false'}`);
-      S.morningChartsCache[interval] = res;
+      const res = await api('GET', `/api/morning/charts?interval=${encodeURIComponent(interval)}&extended=${S.morningExt ? 'true' : 'false'}&force=${force ? 'true' : 'false'}`);
+      S.morningChartsCache[ckey] = res;
       renderMorningSections(res);
     } catch (e) {
       $('morningSections').innerHTML = `<div class="morning-skeleton">K 线加载失败：${esc(e.message)}</div>`;
@@ -1357,8 +1363,8 @@
       });
       const chartPromise = loadMorningCharts(S.morningInterval, { force });
       await Promise.all([sumPromise, chartPromise]);
-      if (S.morningChartsCache[S.morningInterval]) {
-        renderMorningSections(S.morningChartsCache[S.morningInterval]);
+      if (S.morningChartsCache[morningCacheKey()]) {
+        renderMorningSections(S.morningChartsCache[morningCacheKey()]);
       }
       S.morningLoaded = true;
     } finally {
@@ -1405,7 +1411,7 @@
     }
     el.innerHTML = '';
     try {
-      const data = await api('GET', `/api/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`);
+      const data = await api('GET', `/api/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&extended=${S.morningExt ? 'true' : 'false'}`);
       $('zoomSym').textContent = data.symbol;
       $('zoomName').textContent = data.label || '';
       $('zoomPrice').textContent = fmtPrice(data.lastPrice);
@@ -2074,9 +2080,16 @@
     $('btnMorningEma').addEventListener('click', () => {
       S.morningEma = !S.morningEma;
       $('btnMorningEma').classList.toggle('on', S.morningEma);
-      if (S.morningChartsCache[S.morningInterval]) {
-        renderMorningSections(S.morningChartsCache[S.morningInterval]);
+      if (S.morningChartsCache[morningCacheKey()]) {
+        renderMorningSections(S.morningChartsCache[morningCacheKey()]);
       }
+    });
+    $('btnMorningExt')?.addEventListener('click', () => {
+      S.morningExt = !S.morningExt;
+      const btn = $('btnMorningExt');
+      btn.classList.toggle('on', S.morningExt);
+      btn.textContent = S.morningExt ? 'EXT 盘前盘后' : 'RTH 仅盘中';
+      loadMorningCharts(S.morningInterval, { force: false });
     });
     $('btnMorningRefresh').addEventListener('click', () => loadMorningDesk({ force: true }));
 

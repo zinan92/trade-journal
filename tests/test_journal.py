@@ -596,6 +596,53 @@ def test_market_catalyst_calendar_and_big_move_outlook(tmp_path: Path, monkeypat
     assert all(e["title"] != "关税听证会窗口" for e in pkg2.json()["events"])
 
 
+def test_clean_extended_spikes_and_rth_filter(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from trade_journal import db
+
+    et = ZoneInfo("America/New_York")
+
+    def ts(m: int, d: int, h: int, mn: int = 0) -> int:
+        return int(datetime(2026, m, d, h, mn, tzinfo=et).timestamp())
+
+    # 模拟 VST 真实遇到过的两种盘外假毛刺 + 一次真实盘后财报跳空
+    raw_bars = [
+        {"time": ts(11, 25, 15, 30), "open": 120.98, "high": 121.60, "low": 120.73, "close": 121.32, "volume": 729464},
+        # 假跳空棒：V=0 瞬间飙到 130.05，下一根立刻回到 121.30 → 应被剔除
+        {"time": ts(11, 25, 16, 0), "open": 121.32, "high": 130.05, "low": 121.08, "close": 130.05, "volume": 0},
+        {"time": ts(11, 25, 17, 0), "open": 121.30, "high": 121.70, "low": 120.62, "close": 121.62, "volume": 0},
+        # 假插针影线：V=0 实体 122.56->122.20，高点插针 128.50 → 高点应被钳位回 122.56
+        {"time": ts(11, 27, 13, 0), "open": 122.43, "high": 122.89, "low": 122.17, "close": 122.62, "volume": 0},
+        {"time": ts(11, 27, 14, 0), "open": 122.56, "high": 128.50, "low": 122.20, "close": 122.20, "volume": 0},
+        {"time": ts(11, 27, 15, 0), "open": 122.89, "high": 122.94, "low": 122.89, "close": 122.94, "volume": 0},
+        # 真实财报跳空：跳涨 +8% 且下一根稳稳站在高位 → 必须完整保留
+        {"time": ts(11, 27, 16, 0), "open": 132.50, "high": 133.20, "low": 131.80, "close": 132.90, "volume": 0},
+        {"time": ts(11, 27, 17, 0), "open": 132.80, "high": 133.50, "low": 132.20, "close": 133.10, "volume": 0},
+    ]
+    cleaned = market._clean_extended_spikes(raw_bars, is_us_equity=True)
+    assert len(cleaned) == 7  # 130.05 假棒被剔除
+    assert all(b["high"] < 125.0 for b in cleaned if b["time"] < ts(11, 27, 16, 0))  # 128.50 假插针被收回
+    assert any(b["close"] == 132.90 for b in cleaned)  # 真实 +8% 财报跳空被完整保留
+
+    # 验证 4h 按美东 04/08/12/16 ET 对齐且 extended=False (RTH) 可过滤盘前盘后
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path / "tj_rth"))
+    conn = db.connect(tmp_path / "tj_rth" / "journal.db")
+    db.init_db(conn)
+    eq_15m = [
+        {"time": ts(11, 30, 4, 0), "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 0},
+        {"time": ts(11, 30, 9, 30), "open": 101.0, "high": 102.0, "low": 100.8, "close": 101.5, "volume": 50000},
+        {"time": ts(11, 30, 10, 0), "open": 101.5, "high": 102.5, "low": 101.2, "close": 102.2, "volume": 60000},
+        {"time": ts(11, 30, 17, 0), "open": 102.2, "high": 102.4, "low": 102.0, "close": 102.1, "volume": 0},
+    ]
+    market.save_candles(conn, "VST", "15m", eq_15m)
+    ext_res = market.get_candles(conn, "VST", "15m", allow_network=False, extended=True)
+    rth_res = market.get_candles(conn, "VST", "15m", allow_network=False, extended=False)
+    assert ext_res["barCount"] == 4
+    assert rth_res["barCount"] == 2
+
+
+
 
 
 
