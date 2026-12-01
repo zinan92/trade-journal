@@ -127,13 +127,24 @@ dst.close()
 print(f"MERGED candles={{c_cnt}} series={{m_cnt}} latest={{latest}}")
 PY
 """
-    res = subprocess.run(
-        ["ssh", *ssh_opts, ssh_target, "bash -s"],
-        input=merge_cmd,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
+    res = None
+    last_exc = None
+    for attempt in range(3):
+        try:
+            res = subprocess.run(
+                ["ssh", *ssh_opts, ssh_target, "bash -s"],
+                input=merge_cmd,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            last_exc = None
+            break
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            time.sleep(2 * (attempt + 1))
+    if last_exc is not None or res is None:
+        raise last_exc or RuntimeError("ssh merge failed")
     return res.stdout.strip()
 
 
