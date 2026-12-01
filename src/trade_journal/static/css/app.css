@@ -704,19 +704,89 @@ html, body {
   display: grid; place-items: center; padding: 20px;
 }
 .zoom-card {
-  width: min(940px, 95vw); background: #fff; border-radius: 16px;
+  width: min(940px, 95vw); max-height: 94vh; background: #fff; border-radius: 16px;
   border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
   overflow: hidden; display: flex; flex-direction: column;
+  transition: width 0.16s ease;
+}
+.zoom-card.mtf-mode {
+  width: min(1440px, 96vw);
 }
 .zoom-head {
-  padding: 12px 16px; border-bottom: 1px solid var(--line);
-  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
 }
 .zoom-title { display: flex; align-items: baseline; gap: 10px; font-family: var(--mono); }
 .zoom-title strong { font-size: 19px; }
 .zoom-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.zoom-body { padding: 12px 16px 16px; }
-.zoom-chart-el { width: 100%; height: 460px; }
+.zoom-body { padding: 12px 14px 14px; overflow-y: auto; flex: 1; }
+.zoom-chart-el { width: 100%; height: 480px; }
+
+/* 4-Timeframe Top-Down Analysis Workspace */
+.mtf-plan-bar {
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+  background: #faf9f5; display: flex; flex-direction: column; gap: 6px;
+}
+.mtf-plan-top {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: 12.5px;
+}
+.mtf-side-tag {
+  padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 12px;
+}
+.mtf-side-tag.long { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+.mtf-side-tag.short { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+.mtf-kv {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 6px; background: #fff; border: 1px solid var(--line);
+}
+.mtf-kv.entry { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; }
+.mtf-kv.sl { border-color: #fca5a5; color: #b91c1c; background: #fef2f2; }
+.mtf-kv.tp { border-color: #86efac; color: #15803d; background: #f0fdf4; }
+.mtf-kv.rr { border-color: #d8b4fe; color: #6b21a8; background: #faf5ff; font-weight: 700; }
+.mtf-plan-reasons {
+  display: flex; flex-wrap: wrap; gap: 6px 16px;
+  font-size: 12px; color: #4b5563; line-height: 1.45;
+}
+.mtf-plan-reasons b { color: #111827; font-weight: 600; }
+
+.mtf-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+}
+.mtf-pane {
+  border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  overflow: hidden; display: flex; flex-direction: column; min-width: 0;
+}
+.mtf-pane-head {
+  padding: 8px 11px; border-bottom: 1px solid #f0ede6; background: #fcfbf8;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.mtf-pane-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.mtf-pane-title {
+  display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700;
+}
+.mtf-badge {
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: #374151;
+}
+.mtf-badge.bull { background: #dcfce7; border-color: #86efac; color: #15803d; }
+.mtf-badge.bear { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+.mtf-badge.pat { background: #f3e8ff; border-color: #d8b4fe; color: #7e22ce; }
+.mtf-badge.muted { background: #f5f5f4; color: #78716c; border-color: #e7e5e4; font-weight: 500; }
+.mtf-pane-sub {
+  font-size: 11.5px; color: #57534e; font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mtf-pane-chart { width: 100%; height: 268px; }
+.mtf-loading {
+  grid-column: 1 / -1; text-align: center; padding: 64px 20px; color: var(--muted); font-size: 14px;
+}
+@media (max-width: 960px) {
+  .mtf-grid { grid-template-columns: 1fr; }
+  .mtf-pane-chart { height: 240px; }
+}
 
 
 /* ---------- Organized 3-Tab Topbar, Freshness Pills & Slide-Out Coach Drawer ---------- */

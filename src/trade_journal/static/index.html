@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=19">
+  <link rel="stylesheet" href="/css/app.css?v=20">
 </head>
 <body>
   <header class="topbar">
@@ -69,7 +69,10 @@
             <i style="color:#2563eb">200</i>
           </span>
         </button>
-        <button id="btnMorningExt" class="btn xs on" title="开启：含盘前盘后(已清洗假毛刺)；关闭：仅常规盘中(RTH)更连贯">EXT 盘前盘后</button>
+        <div class="seg" id="morningExtSeg" title="RTH 仅盘中（推荐，4-EMA 更连贯干净）｜EXT 盘前盘后（财报夜与亚洲盘异动）">
+          <button class="on" data-mext="false">RTH 仅盘中</button>
+          <button data-mext="true">EXT 盘前盘后</button>
+        </div>
         <button id="btnMorningRefresh" class="btn xs">↻ 刷新全盘</button>
       </div>
     </div>
@@ -380,12 +383,17 @@
         </div>
         <div class="zoom-controls">
           <div class="seg" id="zoomIvSeg">
+            <button class="on" data-ziv="mtf">4联图</button>
             <button data-ziv="1wk">1W</button>
             <button data-ziv="1d">1D</button>
             <button data-ziv="4h">4H</button>
             <button data-ziv="30m">30M</button>
             <button data-ziv="15m">15M</button>
             <button data-ziv="5m">5M</button>
+          </div>
+          <div class="seg" id="zoomSideSeg" title="切换 15m/5m 交易计划方向">
+            <button data-zside="long">做多</button>
+            <button data-zside="short">做空</button>
           </div>
           <span class="ema-legend-bar" title="均线图例">
             <span style="color:#ef4444">● 20</span>
@@ -398,7 +406,8 @@
           <button id="btnZoomClose" class="btn xs">✕</button>
         </div>
       </div>
-      <div class="zoom-pin-bar" id="zoomPinBar">
+      <div id="mtfPlanBar" class="mtf-plan-bar hidden"></div>
+      <div class="zoom-pin-bar hidden" id="zoomPinBar">
         <span class="muted">点击 K 线打点记入当前复盘：</span>
         <div class="pin-seg">
           <button class="pin-btn buy" data-kind="buy">🟢 买入</button>
@@ -409,7 +418,8 @@
         <span id="zoomMarkerCount" class="muted"></span>
       </div>
       <div class="zoom-body">
-        <div id="zoomChartEl" class="zoom-chart-el"></div>
+        <div id="mtfGrid" class="mtf-grid"></div>
+        <div id="zoomChartEl" class="zoom-chart-el hidden"></div>
       </div>
     </div>
   </div>
@@ -437,6 +447,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=19"></script>
+  <script src="/js/app.js?v=20"></script>
 </body>
 </html>

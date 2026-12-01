@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, db, events, market, morning, radar
+from . import ai, auth, db, events, market, morning, mtf, radar
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -227,6 +227,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             return market.get_candles(conn, symbol, interval, force=allow_force, extended=extended)
         except market.MarketError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/analysis/mtf")
+    def api_analysis_mtf(
+        symbol: str = "GOLD",
+        extended: bool = False,
+        side: str = "auto",
+    ) -> dict[str, Any]:
+        """四级别联图分析（1W 大区间 + 4H 中级区间 + 15M/5M 结构形态 + Entry/SL/TP 透明计划）。"""
+        return mtf.build_mtf_analysis(conn, symbol, extended=extended, side=side)
 
     @app.post("/api/command")
     def api_command(req: CommandReq, request: Request) -> dict[str, Any]:

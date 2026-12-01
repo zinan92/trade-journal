@@ -690,6 +690,71 @@ def test_public_readonly_spectator_and_admin_password_login(tmp_path: Path, monk
     assert client.post("/api/entries", json={"symbol": "NVDA", "title": "退出后写入"}).status_code == 401
 
 
+def test_mtf_pattern_detector_and_endpoint(tmp_path: Path, monkeypatch) -> None:
+    from trade_journal import db, market, mtf
+    from trade_journal.app import create_app
+
+    # 1. 构造标准 W 底（双底）：102 -> 96.0 -> 101.2 -> 96.2 -> 101.8（放量突破颈线，无 M 顶假峰）
+    prices = [
+        102.0, 101.0, 100.0, 99.0, 98.0, 97.0, 96.0,
+        96.8, 97.9, 99.0, 100.2, 101.2,
+        100.4, 99.2, 98.0, 97.1, 96.2,
+        97.0, 98.1, 99.3, 100.2, 100.9, 101.5, 102.0, 102.4,
+    ]
+    w_bars = [
+        {"time": 1700000000 + i * 900, "open": p, "high": p + 0.35, "low": p - 0.35, "close": p, "volume": 1000}
+        for i, p in enumerate(prices)
+    ]
+    pat = mtf.detect_classic_pattern(w_bars)
+    assert pat is not None
+    assert pat["type"] == "double_bottom"
+    assert pat["bias"] == "bullish"
+    assert pat["neckline"] is not None
+
+    # 2. 平坦横盘噪声不应强行造出形态
+    flat_bars = [
+        {"time": 1700000000 + i * 900, "open": 100.0, "high": 100.1, "low": 99.9, "close": 100.0, "volume": 100}
+        for i in range(40)
+    ]
+    assert mtf.detect_classic_pattern(flat_bars) is None
+
+    # 3. 端到端测试 /api/analysis/mtf（纯本地缓存，无需联网）
+    from trade_journal.app import create_app
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
+    monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")
+    app = create_app(db_path=tmp_path / "journal.db")
+    conn = db.connect(tmp_path / "journal.db")
+    db.init_db(conn)
+    for iv, step in (("1wk", 604800), ("4h", 14400), ("15m", 900), ("5m", 300)):
+        bars = [
+            {
+                "time": 1700000000 + i * step,
+                "open": 3600 + (i % 15) * 3.0,
+                "high": 3610 + (i % 15) * 3.5,
+                "low": 3592 + (i % 15) * 2.5,
+                "close": 3604 + (i % 15) * 3.0,
+                "volume": 5000,
+            }
+            for i in range(60)
+        ]
+        market.save_candles(conn, "GOLD", iv, bars, yahoo_sym="GC=F", exchange="CMX")
+    conn.close()
+
+    client = TestClient(app)
+    r = client.get("/api/analysis/mtf?symbol=GOLD&extended=false&side=long")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert set(body["frames"].keys()) == {"1wk", "4h", "15m", "5m"}
+    assert body["frames"]["1wk"]["analysis"]["rangeHigh"] is not None
+    assert body["frames"]["4h"]["analysis"]["rangeLow"] is not None
+    plan = body["plan"]
+    assert plan is not None and plan["side"] == "long"
+    assert plan["sl"] < plan["entry"] < plan["tp1"] < plan["tp2"]
+    assert plan["entryReason"] and plan["slReason"] and plan["tpReason"]
+
+
+
 
 
 

@@ -142,7 +142,7 @@ def main() -> int:
     parser.add_argument("--key", default=os.environ.get("SYNC_SSH_KEY", "~/.ssh/id_ed25519"), help="SSH private key path")
     parser.add_argument("--remote-db", default=os.environ.get("SYNC_REMOTE_DB", "/var/lib/trade-journal/journal.db"))
     parser.add_argument("--remote-user", default=os.environ.get("SYNC_REMOTE_USER", "tradejournal"))
-    parser.add_argument("--intervals", default=os.environ.get("SYNC_INTERVALS", "4h,15m,1d,1wk"))
+    parser.add_argument("--intervals", default=os.environ.get("SYNC_INTERVALS", "4h,15m,5m,1d,1wk"))
     parser.add_argument("--recent-days", type=int, default=int(os.environ.get("SYNC_RECENT_DAYS", "30")), help="Only export candles within recent N days (0=full)")
     parser.add_argument("--skip-fetch", action="store_true", help="Only push existing local candles without re-fetching Yahoo")
     args = parser.parse_args()

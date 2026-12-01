@@ -75,12 +75,13 @@
     aiModels: { fast: 'gemini-3.8-flash', pro: 'gemini-4-neon', proThinking: 'high' },
     morningInterval: '4h',
     morningEma: true,
-    morningExt: true,
+    morningExt: false,
     morningSummary: null,
     morningChartsCache: {},
     morningLoaded: false,
     zoomSymbol: null,
-    zoomInterval: '4h',
+    zoomInterval: 'mtf',
+    zoomSide: 'auto',
     autoRefresh: localStorage.getItem('tj_auto_refresh') !== '0',
     autoTimer: null,
     autoTickCount: 0,
@@ -96,6 +97,7 @@
   let zoomEmaSeriesList = [];
   let zoomCandles = [];
   let zoomPriceLines = [];
+  let mtfCharts = [];
 
   const $ = (id) => document.getElementById(id);
 
@@ -216,7 +218,8 @@
       const ch = res.chart;
       S.symbol = ch.symbol;
       S.interval = ch.interval;
-      openZoomModal(ch.symbol, ch.interval);
+      const hasExplicitIv = /\b(1wk|1w|1d|4h|1h|30m|15m|5m)\b/i.test(text);
+      openZoomModal(ch.symbol, hasExplicitIv ? ch.interval : 'mtf');
     } catch (e) {
       toast(e.message);
     }
@@ -362,7 +365,7 @@
       });
     });
     grid.querySelectorAll('[data-ithumb]').forEach((card) => {
-      card.addEventListener('click', () => openZoomModal(card.dataset.ithumb, '1d'));
+      card.addEventListener('click', () => openZoomModal(card.dataset.ithumb, 'mtf'));
     });
 
     // 异步渲染每张小缩略图（本地缓存命中毫秒级出图）
@@ -1075,7 +1078,7 @@
       });
     });
     $('thermoGrid').querySelectorAll('[data-zsym]').forEach((el) => {
-      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, S.morningInterval));
+      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
     });
     renderCatalystRadar();
     syncCoachBadgeAndFreshness();
@@ -1138,7 +1141,7 @@
       switchView('rules');
     });
     box.querySelectorAll('[data-zsym]').forEach((el) => {
-      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, S.morningInterval));
+      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
     });
   }
 
@@ -1355,7 +1358,7 @@
     $('btnGoAfterReview')?.addEventListener('click', () => openOrCreateEntryForDate(S.today));
 
     wrap.querySelectorAll('[data-zsym]').forEach((el) => {
-      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, iv));
+      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
     });
     wrap.querySelectorAll('[data-mzoom]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
@@ -1443,9 +1446,17 @@
     }
   }
 
-  // ---------- Zoom Modal for Single Ticker Inspection ----------
+  // ---------- Zoom Modal: Default 4-Timeframe Top-Down Workspace + Single-Chart Pin Mode ----------
+  function destroyMtfCharts() {
+    mtfCharts.forEach((item) => {
+      try { item.chart.remove(); } catch {}
+    });
+    mtfCharts = [];
+  }
+
   function closeZoomModal() {
     $('zoomModal').classList.add('hidden');
+    destroyMtfCharts();
     if (zoomChart) {
       try { zoomChart.remove(); } catch {}
       zoomChart = null;
@@ -1454,17 +1465,317 @@
     }
   }
 
-  async function openZoomModal(symbol, interval = S.morningInterval) {
+  function renderMtfPlanBar(plan) {
+    const bar = $('mtfPlanBar');
+    if (!bar) return;
+    if (!plan) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    const isLong = plan.side === 'long';
+    const entryTxt = plan.entryLow !== plan.entryHigh
+      ? `${fmtPrice(plan.entryLow)} – ${fmtPrice(plan.entryHigh)}`
+      : fmtPrice(plan.entry);
+    bar.innerHTML = `
+      <div class="mtf-plan-top">
+        <span class="mtf-side-tag ${isLong ? 'long' : 'short'}">${isLong ? '▲ 做多方案' : '▼ 做空方案'}</span>
+        <span class="mtf-kv entry">Entry <b>${esc(entryTxt)}</b></span>
+        <span class="mtf-kv sl">SL <b>${fmtPrice(plan.sl)}</b> (${plan.slPct > 0 ? '+' : ''}${plan.slPct}%)</span>
+        <span class="mtf-kv tp">TP1 <b>${fmtPrice(plan.tp1)}</b> (${plan.tp1Pct > 0 ? '+' : ''}${plan.tp1Pct}% · ${plan.rr1}R)</span>
+        <span class="mtf-kv tp">TP2 <b>${fmtPrice(plan.tp2)}</b> (${plan.tp2Pct > 0 ? '+' : ''}${plan.tp2Pct}% · ${plan.rr2}R)</span>
+        <span class="mtf-kv rr">综合 ${plan.blendedRR}R</span>
+      </div>
+      <div class="mtf-plan-reasons">
+        <span><b>Entry 依据：</b>${esc(plan.entryReason || '')}</span>
+        <span><b>SL 依据：</b>${esc(plan.slReason || '')}</span>
+        <span><b>TP 依据：</b>${esc(plan.tpReason || '')}</span>
+      </div>
+    `;
+  }
+
+  async function renderMtfModal(symbol, side = S.zoomSide) {
+    const card = document.querySelector('#zoomModal .zoom-card');
+    const grid = $('mtfGrid');
+    const singleEl = $('zoomChartEl');
+    const pinBar = $('zoomPinBar');
+    const sideSeg = $('zoomSideSeg');
+    const planBar = $('mtfPlanBar');
+
+    if (card) card.classList.add('mtf-mode');
+    singleEl.classList.add('hidden');
+    pinBar.classList.add('hidden');
+    if (sideSeg) sideSeg.classList.remove('hidden');
+    grid.classList.remove('hidden');
+
+    if (zoomChart) {
+      try { zoomChart.remove(); } catch {}
+      zoomChart = null;
+    }
+    destroyMtfCharts();
+    grid.innerHTML = `<div class="mtf-loading">正在加载 ${esc(symbol)} 四级别联图（1W · 4H · 15M · 5M）与结构分析…</div>`;
+    if (planBar) { planBar.classList.add('hidden'); planBar.innerHTML = ''; }
+
+    try {
+      const data = await api(
+        'GET',
+        `/api/analysis/mtf?symbol=${encodeURIComponent(symbol)}&extended=${S.morningExt ? 'true' : 'false'}&side=${encodeURIComponent(side || 'auto')}`,
+      );
+      $('zoomSym').textContent = data.symbol;
+      $('zoomName').textContent = data.label || '';
+      $('zoomPrice').textContent = data.lastPrice != null ? fmtPrice(data.lastPrice) : '--';
+      const chg = Number(data.changePct || 0);
+      const sign = chg >= 0 ? '+' : '';
+      $('zoomPct').textContent = `${sign}${chg.toFixed(2)}%`;
+      $('zoomPct').className = `chg-tag ${chg >= 0 ? 'sc-up' : 'sc-dn'}`;
+
+      const plan = data.plan;
+      if (plan) {
+        S.zoomSide = plan.side;
+        document.querySelectorAll('#zoomSideSeg [data-zside]').forEach((b) => {
+          b.classList.toggle('on', b.dataset.zside === plan.side);
+        });
+      }
+      renderMtfPlanBar(plan);
+
+      const order = ['1wk', '4h', '15m', '5m'];
+      grid.innerHTML = order.map((iv) => {
+        const f = (data.frames || {})[iv] || {};
+        const a = f.analysis || {};
+        const isMacro = iv === '1wk' || iv === '4h';
+        let badgesHtml = '';
+        if (isMacro) {
+          const posCls = a.positionPct >= 70 ? 'bear' : (a.positionPct <= 30 ? 'bull' : '');
+          const regCls = a.bias === 'bullish' ? 'bull' : (a.bias === 'bearish' ? 'bear' : '');
+          badgesHtml = `
+            <span class="mtf-badge ${posCls}">${esc(a.positionLabel || '--')} ${a.positionPct ?? '--'}%</span>
+            <span class="mtf-badge ${regCls}">${esc(a.regimeLabel || '--')}</span>
+          `;
+        } else {
+          const pat = a.pattern;
+          badgesHtml = pat
+            ? `<span class="mtf-badge pat">✦ ${esc(pat.name)}</span>`
+            : `<span class="mtf-badge muted">暂无明显经典形态</span>`;
+          if (plan) {
+            badgesHtml += `<span class="mtf-badge ${plan.side === 'long' ? 'bull' : 'bear'}">已标 Entry / SL / TP</span>`;
+          }
+        }
+        const subText = isMacro
+          ? (a.summary || '')
+          : (a.pattern ? a.pattern.description : `15m/5m 区间 ${a.rangeLow ?? '--'} – ${a.rangeHigh ?? '--'} · ${a.regimeLabel || ''}`);
+        return `
+          <div class="mtf-pane">
+            <div class="mtf-pane-head">
+              <div class="mtf-pane-row">
+                <div class="mtf-pane-title">
+                  <span>${esc(f.title || iv)}</span>
+                  ${badgesHtml}
+                </div>
+                <button class="btn xs" data-mtf-expand="${esc(iv)}" title="切到单图大图并支持 K 线打点">单图 ↗</button>
+              </div>
+              <div class="mtf-pane-sub" title="${esc(subText)}">${esc(subText)}</div>
+            </div>
+            <div class="mtf-pane-chart" id="mtfChart_${esc(iv)}"></div>
+          </div>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('[data-mtf-expand]').forEach((btn) => {
+        btn.addEventListener('click', () => openZoomModal(data.symbol, btn.dataset.mtfExpand));
+      });
+
+      order.forEach((iv) => {
+        const f = (data.frames || {})[iv];
+        const container = $(`mtfChart_${iv}`);
+        if (!f || !container) return;
+        const bars = f.candles || [];
+        if (!bars.length) {
+          container.innerHTML = `<div class="mc-empty">${esc(f.error || '暂无该周期 K 线数据')}</div>`;
+          return;
+        }
+        const a = f.analysis || {};
+        const isIntraday = iv !== '1wk';
+        const chart = LightweightCharts.createChart(container, {
+          width: container.clientWidth || 640,
+          height: 268,
+          layout: { background: { color: '#ffffff' }, textColor: '#374151', fontFamily: 'SF Mono, ui-monospace, Menlo, monospace', fontSize: 11 },
+          grid: { vertLines: { color: '#f3f2ee' }, horzLines: { color: '#f3f2ee' } },
+          crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+          rightPriceScale: { borderColor: '#e4e1d8', borderVisible: true, autoScale: true },
+          timeScale: { borderColor: '#e4e1d8', borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 5 },
+          ...FULL_CHART_INTERACTION,
+        });
+        const seriesOpts = { ...HOLLOW_CANDLE_OPTS };
+        if ((iv === '15m' || iv === '5m') && plan) {
+          const planVals = iv === '15m'
+            ? [plan.sl, plan.entry, plan.tp1, plan.tp2]
+            : [plan.sl, plan.entry, plan.tp1];
+          seriesOpts.autoscaleInfoProvider = (original) => {
+            const res = original();
+            if (!res || !res.priceRange) return res;
+            return {
+              priceRange: {
+                minValue: Math.min(res.priceRange.minValue, ...planVals),
+                maxValue: Math.max(res.priceRange.maxValue, ...planVals),
+              },
+              margins: res.margins,
+            };
+          };
+        }
+        const series = chart.addCandlestickSeries(seriesOpts);
+        series.setData(bars);
+
+        EMA_LINES.forEach((cfg) => {
+          const pts = calcEma(bars, cfg.period);
+          if (!pts.length) return;
+          const ls = chart.addLineSeries({
+            color: cfg.color,
+            lineWidth: cfg.width,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          });
+          ls.setData(pts);
+        });
+
+        const barTimeSet = new Set(bars.map((b) => b.time));
+        const markers = [];
+
+        if (iv === '1wk' || iv === '4h') {
+          const hiTitle = iv === '1wk' ? '周线大高' : '4H中高';
+          const loTitle = iv === '1wk' ? '周线大低' : '4H中低';
+          if (a.rangeHigh != null) {
+            series.createPriceLine({
+              price: a.rangeHigh,
+              color: '#dc2626',
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `${hiTitle} ${fmtPrice(a.rangeHigh)}`,
+            });
+            if (a.rangeHighTime && barTimeSet.has(a.rangeHighTime)) {
+              markers.push({ time: a.rangeHighTime, position: 'aboveBar', color: '#dc2626', shape: 'arrowDown', text: `${hiTitle} ${fmtPrice(a.rangeHigh)}` });
+            }
+          }
+          if (a.rangeLow != null) {
+            series.createPriceLine({
+              price: a.rangeLow,
+              color: '#16a34a',
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `${loTitle} ${fmtPrice(a.rangeLow)}`,
+            });
+            if (a.rangeLowTime && barTimeSet.has(a.rangeLowTime)) {
+              markers.push({ time: a.rangeLowTime, position: 'belowBar', color: '#16a34a', shape: 'arrowUp', text: `${loTitle} ${fmtPrice(a.rangeLow)}` });
+            }
+          }
+        } else {
+          // 15M & 5M: 标注经典形态（有才标）+ Entry / SL / TP1 / TP2
+          const pat = a.pattern;
+          if (pat && Array.isArray(pat.points)) {
+            pat.points.forEach((pt) => {
+              if (barTimeSet.has(pt.time)) {
+                markers.push({
+                  time: pt.time,
+                  position: pt.pos || 'belowBar',
+                  color: '#9333ea',
+                  shape: pt.pos === 'aboveBar' ? 'arrowDown' : 'arrowUp',
+                  text: `${pt.label} ${fmtPrice(pt.price)}`,
+                });
+              }
+            });
+            if (pat.neckline != null) {
+              series.createPriceLine({
+                price: pat.neckline,
+                color: '#9333ea',
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dotted,
+                axisLabelVisible: true,
+                title: `${pat.name}颈线`,
+              });
+            }
+          }
+          if (plan) {
+            series.createPriceLine({
+              price: plan.entry,
+              color: '#2563eb',
+              lineWidth: 2,
+              lineStyle: LightweightCharts.LineStyle.Solid,
+              axisLabelVisible: true,
+              title: `Entry ${fmtPrice(plan.entry)}`,
+            });
+            series.createPriceLine({
+              price: plan.sl,
+              color: '#dc2626',
+              lineWidth: 2,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `SL ${plan.slPct}%`,
+            });
+            series.createPriceLine({
+              price: plan.tp1,
+              color: '#16a34a',
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `TP1 ${plan.tp1Pct > 0 ? '+' : ''}${plan.tp1Pct}%`,
+            });
+            series.createPriceLine({
+              price: plan.tp2,
+              color: '#059669',
+              lineWidth: 2,
+              lineStyle: LightweightCharts.LineStyle.Solid,
+              axisLabelVisible: true,
+              title: `TP2 ${plan.tp2Pct > 0 ? '+' : ''}${plan.tp2Pct}%`,
+            });
+          }
+        }
+
+        if (markers.length) {
+          markers.sort((x, y) => x.time - y.time);
+          series.setMarkers(markers);
+        }
+
+        const defaultVisible = iv === '1wk' ? 88 : (iv === '4h' ? 105 : 85);
+        resetChartAxes(chart, bars.length, defaultVisible);
+        mtfCharts.push({ chart, count: bars.length, visible: defaultVisible });
+      });
+    } catch (e) {
+      grid.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} 四级别联图失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  async function openZoomModal(symbol, interval = 'mtf') {
+    const mode = interval || 'mtf';
+    if (S.zoomSymbol !== symbol) {
+      S.zoomSide = 'auto';
+    }
     S.zoomSymbol = symbol;
-    S.zoomInterval = interval;
+    S.zoomInterval = mode;
     $('zoomModal').classList.remove('hidden');
     $('zoomSym').textContent = symbol;
     $('zoomName').textContent = '加载中…';
     $('zoomPrice').textContent = '--';
     $('zoomPct').textContent = '--';
     document.querySelectorAll('#zoomIvSeg [data-ziv]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.ziv === interval);
+      b.classList.toggle('on', b.dataset.ziv === mode);
     });
+
+    if (mode === 'mtf') {
+      await renderMtfModal(symbol, S.zoomSide);
+      return;
+    }
+
+    const card = document.querySelector('#zoomModal .zoom-card');
+    if (card) card.classList.remove('mtf-mode');
+    $('mtfGrid').classList.add('hidden');
+    $('mtfPlanBar').classList.add('hidden');
+    $('zoomSideSeg')?.classList.add('hidden');
+    $('zoomChartEl').classList.remove('hidden');
+    $('zoomPinBar').classList.toggle('hidden', !S.canEdit);
+    destroyMtfCharts();
 
     const el = $('zoomChartEl');
     if (zoomChart) {
@@ -1473,7 +1784,7 @@
     }
     el.innerHTML = '';
     try {
-      const data = await api('GET', `/api/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&extended=${S.morningExt ? 'true' : 'false'}`);
+      const data = await api('GET', `/api/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(mode)}&extended=${S.morningExt ? 'true' : 'false'}`);
       $('zoomSym').textContent = data.symbol;
       $('zoomName').textContent = data.label || '';
       $('zoomPrice').textContent = fmtPrice(data.lastPrice);
@@ -1481,10 +1792,10 @@
       $('zoomPct').textContent = `${sign}${data.changePct}%`;
       $('zoomPct').className = `chg-tag ${data.changePct >= 0 ? 'sc-up' : 'sc-dn'}`;
 
-      const isIntraday = ['5m', '15m', '30m', '1h', '4h'].includes(interval);
+      const isIntraday = ['5m', '15m', '30m', '1h', '4h'].includes(mode);
       zoomChart = LightweightCharts.createChart(el, {
         width: el.clientWidth || 880,
-        height: 460,
+        height: 480,
         layout: { background: { color: '#ffffff' }, textColor: '#374151', fontFamily: 'SF Mono, ui-monospace, Menlo, monospace' },
         grid: { vertLines: { color: '#f3f2ee' }, horzLines: { color: '#f3f2ee' } },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -1512,10 +1823,10 @@
         zoomEmaSeriesList.push(s);
       });
       S.zoomBarCount = bars.length;
-      S.zoomBarCount = bars.length;
       zoomCandles = bars;
       renderZoomMarkers();
       zoomChart.subscribeClick(async (param) => {
+        if (!S.canEdit) return;
         if (!param || !param.time || !zoomCandles.length) return;
         const ts = Number(param.time);
         const bar = zoomCandles.find((c) => c.time === ts);
@@ -1539,7 +1850,7 @@
       });
       resetChartAxes(zoomChart, bars.length, 100);
     } catch (e) {
-      el.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} (${esc(interval)}) 失败：${esc(e.message)}</div>`;
+      el.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} (${esc(mode)}) 失败：${esc(e.message)}</div>`;
     }
   }
 
@@ -1823,7 +2134,7 @@
       });
     });
     box.querySelectorAll('[data-ev-sym]').forEach((btn) => {
-      btn.addEventListener('click', () => openZoomModal(btn.dataset.evSym, S.morningInterval || '1d'));
+      btn.addEventListener('click', () => openZoomModal(btn.dataset.evSym, 'mtf'));
     });
     box.querySelectorAll('[data-open-eid]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2147,12 +2458,16 @@
         renderMorningSections(S.morningChartsCache[morningCacheKey()]);
       }
     });
-    $('btnMorningExt')?.addEventListener('click', () => {
-      S.morningExt = !S.morningExt;
-      const btn = $('btnMorningExt');
-      btn.classList.toggle('on', S.morningExt);
-      btn.textContent = S.morningExt ? 'EXT 盘前盘后' : 'RTH 仅盘中';
-      loadMorningCharts(S.morningInterval, { force: false });
+    document.querySelectorAll('#morningExtSeg [data-mext]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const wantExt = b.dataset.mext === 'true';
+        if (S.morningExt === wantExt) return;
+        S.morningExt = wantExt;
+        document.querySelectorAll('#morningExtSeg [data-mext]').forEach((x) => {
+          x.classList.toggle('on', (x.dataset.mext === 'true') === S.morningExt);
+        });
+        loadMorningCharts(S.morningInterval, { force: false });
+      });
     });
     $('btnMorningRefresh').addEventListener('click', () => loadMorningDesk({ force: true }));
 
@@ -2160,6 +2475,14 @@
     document.querySelectorAll('#zoomIvSeg [data-ziv]').forEach((b) => {
       b.addEventListener('click', () => {
         if (S.zoomSymbol) openZoomModal(S.zoomSymbol, b.dataset.ziv);
+      });
+    });
+    document.querySelectorAll('#zoomSideSeg [data-zside]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.zoomSide = b.dataset.zside;
+        if (S.zoomSymbol && S.zoomInterval === 'mtf') {
+          renderMtfModal(S.zoomSymbol, S.zoomSide);
+        }
       });
     });
     $('btnZoomToJournal').addEventListener('click', async () => {
@@ -2175,7 +2498,11 @@
       }
     });
     $('btnZoomReset').addEventListener('click', () => {
-      if (zoomChart) resetChartAxes(zoomChart, S.zoomBarCount || 100, 100);
+      if (S.zoomInterval === 'mtf') {
+        mtfCharts.forEach((item) => resetChartAxes(item.chart, item.count || 100, item.visible || 85));
+      } else if (zoomChart) {
+        resetChartAxes(zoomChart, S.zoomBarCount || 100, 100);
+      }
     });
     $('btnZoomClose').addEventListener('click', closeZoomModal);
     $('zoomModal').addEventListener('click', (ev) => {
