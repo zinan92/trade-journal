@@ -170,7 +170,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Trade Journal", version="0.1.0")
 
-    @app.get("/healthz")
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
     def healthz() -> dict[str, Any]:
         return {"ok": True}
 
@@ -1170,7 +1170,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     if STATIC_DIR.is_dir():
-        @app.get("/", response_class=HTMLResponse)
+        @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
         def index() -> HTMLResponse:
             return HTMLResponse((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
 

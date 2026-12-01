@@ -435,8 +435,15 @@ def _fetch_alpaca_overnight_bars(symbol: str, interval: str) -> list[dict[str, A
     return out
 
 
+_YAHOO_RATE_LIMITED_UNTIL: float = 0.0
+
+
 def fetch_yahoo_candles(symbol: str, interval: str = "15m", range_str: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     import time
+
+    global _YAHOO_RATE_LIMITED_UNTIL
+    if time.time() < _YAHOO_RATE_LIMITED_UNTIL:
+        raise MarketError("Yahoo Finance 限流冷却中，已快速回退本地缓存")
 
     sym, yahoo_sym, label = normalize_symbol(symbol)
     iv = interval if interval in INTERVAL_CFG else "15m"
@@ -469,8 +476,12 @@ def fetch_yahoo_candles(symbol: str, interval: str = "15m", range_str: str = "")
             )
             if r.status_code < 400:
                 resp = r
+                _YAHOO_RATE_LIMITED_UNTIL = 0.0
                 break
             last_err = f"HTTP {r.status_code}"
+            if r.status_code == 429:
+                _YAHOO_RATE_LIMITED_UNTIL = time.time() + 120.0
+                break
             if r.status_code in (400, 404):
                 break
         except httpx.HTTPError as exc:
