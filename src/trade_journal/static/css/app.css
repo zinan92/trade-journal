@@ -1381,3 +1381,90 @@ html, body {
 }
 .pkg-add-ev-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .pkg-add-ev-row > * { flex: 1; min-width: 90px; }
+
+/* ---------- Public Read-Only Spectator Mode & Admin Login Modal ---------- */
+.auth-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f5f5f4;
+  border: 1px solid var(--line);
+  color: #57534e;
+  white-space: nowrap;
+}
+.auth-pill.admin {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+.login-card {
+  width: min(400px, 92vw);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.login-head h3 { margin: 0; font-size: 17px; }
+.login-form { display: flex; flex-direction: column; gap: 10px; }
+.login-form input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+  background: var(--bg);
+  color: var(--ink);
+}
+.login-err {
+  font-size: 12.5px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+/* 公开只读围观模式：隐藏所有写入/删除/AI 消耗按钮，保留完整浏览、缩放、查图体验 */
+body.readonly-mode #btnNewEntry,
+body.readonly-mode #btnDelEntry,
+body.readonly-mode #rawBlock,
+body.readonly-mode #btnPromoteRule,
+body.readonly-mode .hashtag-add-wrap,
+body.readonly-mode .art-media-acts,
+body.readonly-mode .add-rule-row,
+body.readonly-mode #btnAiReview,
+body.readonly-mode #btnCoachReset,
+body.readonly-mode .coach-quick,
+body.readonly-mode .coach-input-row,
+body.readonly-mode #btnCoachToPlan,
+body.readonly-mode #btnCoachCommit,
+body.readonly-mode #btnToggleAddEv,
+body.readonly-mode #addEvForm,
+body.readonly-mode #btnPkgWriteReview,
+body.readonly-mode [data-del-ev],
+body.readonly-mode #btnZoomToJournal,
+body.readonly-mode #zoomPinBar,
+body.readonly-mode .csv-import-card,
+body.readonly-mode #btnMorningRefresh,
+body.readonly-mode .rule-hit-btn,
+body.readonly-mode .rule-del-btn,
+body.readonly-mode .tag-x,
+body.readonly-mode .att-del {
+  display: none !important;
+}
+body.readonly-mode .step-note-in,
+body.readonly-mode .prose-in,
+body.readonly-mode .art-title {
+  cursor: default;
+}

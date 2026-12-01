@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=16">
+  <link rel="stylesheet" href="/css/app.css?v=19">
 </head>
 <body>
   <header class="topbar">
@@ -32,6 +32,8 @@
     </div>
 
     <div class="top-utils">
+      <span id="authModePill" class="auth-pill hidden" title="当前为公开只读围观模式">👀 只读围观</span>
+      <button id="btnAdminAuth" class="btn icon-btn hidden" title="管理员登录 / 退出">🔒 登录</button>
       <button id="btnOpenCache" class="btn icon-btn" title="本地 SQLite 行情缓存与 CSV 导入">⚙ 数据</button>
     </div>
   </header>
@@ -416,9 +418,25 @@
     <img id="lightboxImg" alt="chart preview">
   </div>
 
+  <!-- 管理员密码登录弹窗（仅启用 TRADE_JOURNAL_ADMIN_PASSWORD 线上模式时使用） -->
+  <div id="loginModal" class="zoom-modal hidden">
+    <div class="login-card">
+      <div class="login-head">
+        <h3>🔒 管理员登录</h3>
+        <button id="btnLoginClose" class="btn xs" type="button">✕</button>
+      </div>
+      <p class="muted" style="margin:0;font-size:13px">访客可免费浏览全部盘前 K 线、体温计、事件日历与历史复盘；输入管理员密码后解锁编辑、保存与 AI 教练。</p>
+      <form id="loginForm" class="login-form">
+        <input id="loginPwdIn" type="password" autocomplete="current-password" placeholder="请输入管理员密码…" required>
+        <div id="loginErr" class="login-err hidden"></div>
+        <button id="btnLoginSubmit" class="btn primary" type="submit" style="width:100%">登录进入可写入模式</button>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=18"></script>
+  <script src="/js/app.js?v=19"></script>
 </body>
 </html>

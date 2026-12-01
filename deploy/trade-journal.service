@@ -1,0 +1,21 @@
+[Unit]
+Description=Trade Journal (盘前计划 / 盘后复盘 / 关键事件日历)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tradejournal
+Group=tradejournal
+WorkingDirectory=/opt/trade-journal
+EnvironmentFile=/etc/trade-journal.env
+ExecStart=/opt/trade-journal/.venv/bin/trade-journal serve --host 127.0.0.1 --port 8796
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/trade-journal
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

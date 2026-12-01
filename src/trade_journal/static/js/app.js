@@ -69,6 +69,9 @@
     bannerDismissed: false,
     todayPlan: null,
     planStreak: { streak: 0, totalSigned: 0, totalReviewed: 0 },
+    authEnabled: false,
+    isAdmin: true,
+    canEdit: true,
     aiModels: { fast: 'gemini-3.8-flash', pro: 'gemini-4-neon', proThinking: 'high' },
     morningInterval: '4h',
     morningEma: true,
@@ -442,9 +445,64 @@
     });
   }
 
+  function applyAuthUi() {
+    document.body.classList.toggle('readonly-mode', !S.canEdit);
+    const pill = $('authModePill');
+    const btn = $('btnAdminAuth');
+    if (pill && btn) {
+      if (!S.authEnabled) {
+        pill.classList.add('hidden');
+        btn.classList.add('hidden');
+      } else if (S.isAdmin) {
+        pill.classList.remove('hidden');
+        pill.className = 'auth-pill admin';
+        pill.textContent = '✓ 管理员';
+        btn.classList.remove('hidden');
+        btn.textContent = '退出';
+      } else {
+        pill.classList.remove('hidden');
+        pill.className = 'auth-pill';
+        pill.textContent = '👀 只读围观';
+        btn.classList.remove('hidden');
+        btn.textContent = '🔒 登录';
+      }
+    }
+    ['edTitle', 'edDate', 'edOutcome', 'edPnl', 'edRaw', 'edContext', 'edExec', 'edDidRight', 'edShould', 'edTakeaway'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      if (el.tagName === 'SELECT') el.disabled = !S.canEdit;
+      else el.readOnly = !S.canEdit;
+    });
+    document.querySelectorAll('.step-note-in').forEach((el) => { el.readOnly = !S.canEdit; });
+    const ss = $('saveState');
+    if (ss && !S.canEdit) ss.textContent = '只读模式';
+  }
+
+  function openLoginModal() {
+    const m = $('loginModal');
+    if (!m) return;
+    $('loginErr')?.classList.add('hidden');
+    if ($('loginPwdIn')) $('loginPwdIn').value = '';
+    m.classList.remove('hidden');
+    setTimeout(() => $('loginPwdIn')?.focus(), 40);
+  }
+
+  function closeLoginModal() {
+    $('loginModal')?.classList.add('hidden');
+  }
+
   function renderEditor({ autoCollapseRaw = false } = {}) {
     const e = activeEntry();
-    if (!e) return;
+    if (!e) {
+      if ($('edTitle')) $('edTitle').value = '';
+      if ($('edDate')) $('edDate').value = S.today;
+      ['edPnl', 'edRaw', 'edContext', 'edExec', 'edDidRight', 'edShould', 'edTakeaway'].forEach((id) => {
+        if ($(id)) $(id).value = '';
+      });
+      if ($('saveState')) $('saveState').textContent = S.canEdit ? '未创建' : '只读模式（暂无复盘）';
+      applyAuthUi();
+      return;
+    }
     $('edTitle').value = e.title || '';
     $('edDate').value = e.trade_date || S.today;
     $('edOutcome').value = e.outcome || 'review';
@@ -489,6 +547,7 @@
         renderEditor();
       });
     });
+    applyAuthUi();
   }
 
   async function renderArticlePlanSnapshot(tradeDate) {
@@ -538,6 +597,7 @@
   }
 
   function scheduleSave() {
+    if (!S.canEdit) return;
     const cur = activeEntry();
     if (!cur) return;
     $('saveState').textContent = '保存中…';
@@ -893,6 +953,7 @@
   }
 
   function schedulePlanSave() {
+    if (!S.canEdit) return;
     const statusEls = document.querySelectorAll('.plan-save-hint');
     statusEls.forEach((el) => { el.textContent = '保存中…'; });
     clearTimeout(S.planSaveTimer);
@@ -1319,6 +1380,7 @@
     }, { rootMargin: '260px 0px' });
 
     wrap.querySelectorAll('.mc-chart-el').forEach((el) => morningObserver.observe(el));
+    applyAuthUi();
   }
 
   function morningCacheKey(interval = S.morningInterval) {
@@ -2056,6 +2118,7 @@
     });
 
     window.addEventListener('paste', async (ev) => {
+      if (!S.canEdit) return;
       const items = ev.clipboardData?.items || [];
       for (const it of items) {
         if (it.type && it.type.startsWith('image/')) {
@@ -2118,6 +2181,58 @@
     $('zoomModal').addEventListener('click', (ev) => {
       if (ev.target === $('zoomModal')) closeZoomModal();
     });
+
+    // Admin Login / Logout events
+    $('btnAdminAuth')?.addEventListener('click', async () => {
+      if (S.isAdmin) {
+        try {
+          const res = await api('POST', '/api/auth/logout', {});
+          S.authEnabled = !!res.authEnabled;
+          S.isAdmin = !!res.isAdmin;
+          S.canEdit = !!res.canEdit;
+          applyAuthUi();
+          toast('已切换回只读围观模式');
+        } catch (e) {
+          toast(`退出失败：${e.message}`);
+        }
+      } else {
+        openLoginModal();
+      }
+    });
+    $('btnLoginClose')?.addEventListener('click', closeLoginModal);
+    $('loginModal')?.addEventListener('click', (ev) => {
+      if (ev.target === $('loginModal')) closeLoginModal();
+    });
+    $('loginForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const pwd = ($('loginPwdIn')?.value || '').trim();
+      const errEl = $('loginErr');
+      const btn = $('btnLoginSubmit');
+      if (!pwd) return;
+      if (btn) btn.disabled = true;
+      errEl?.classList.add('hidden');
+      try {
+        const res = await api('POST', '/api/auth/login', { password: pwd });
+        S.authEnabled = !!res.authEnabled;
+        S.isAdmin = !!res.isAdmin;
+        S.canEdit = !!res.canEdit;
+        closeLoginModal();
+        applyAuthUi();
+        if (S.morningChartsCache[morningCacheKey()]) {
+          renderMorningSections(S.morningChartsCache[morningCacheKey()]);
+        }
+        renderEditor();
+        renderRulesView();
+        toast('管理员已登录，已解锁编辑与 AI 功能 ✓');
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = e.message || '密码错误';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
   }
 
   async function uploadImageFile(file) {
@@ -2156,11 +2271,16 @@
     S.stats = b.stats || {};
     S.todayPlan = b.todayPlan || null;
     S.planStreak = b.planStreak || { streak: 0, totalSigned: 0, totalReviewed: 0 };
+    S.authEnabled = !!b.authEnabled;
+    S.isAdmin = b.isAdmin !== undefined ? !!b.isAdmin : true;
+    S.canEdit = b.canEdit !== undefined ? !!b.canEdit : true;
     if (b.aiModels) S.aiModels = { ...S.aiModels, ...b.aiModels };
+    applyAuthUi();
     syncPlanNavDot();
 
     if (!S.entries.length) {
-      await createNewEntry();
+      if (S.canEdit) await createNewEntry();
+      else renderEntryList();
     } else {
       S.activeEntryId = S.entries[0].id;
       S.symbol = S.entries[0].symbol;

@@ -368,7 +368,13 @@ with httpx.Client(base_url=BASE, timeout=15.0) as client:
 PYTHONPATH=src python3 -m pytest -v
 ```
 
-测试预期全部通过（`13 passed`）。
+测试预期全部通过（`14 passed`）。
+
+---
+
+## 线上部署（公开只读围观 + 管理员密码登录）
+
+如需部署到公网域名（如 `https://journal.park-ai-intel.com`），设置 `TRADE_JOURNAL_ADMIN_PASSWORD` 即可自动开启「访客只读围观 + 管理员密码登录解锁写入与 AI」模式；完整的 `systemd` + `Caddy` + 自动备份脚本见 [`deploy/README.md`](deploy/README.md)。
 
 ---
 

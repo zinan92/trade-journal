@@ -9,12 +9,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, db, events, market, morning, radar
+from . import ai, auth, db, events, market, morning, radar
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -123,6 +123,10 @@ class AIReviewReq(BaseModel):
     focus: str = ""
 
 
+class LoginReq(BaseModel):
+    password: str = ""
+
+
 class MarketEventCreateReq(BaseModel):
     event_date: str
     title: str
@@ -166,8 +170,26 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Trade Journal", version="0.1.0")
 
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def api_auth_me(request: Request) -> dict[str, Any]:
+        return {"ok": True, **auth.auth_state(request)}
+
+    @app.post("/api/auth/login")
+    def api_auth_login(req: LoginReq, request: Request, response: Response) -> dict[str, Any]:
+        state = auth.verify_and_login(request, response, req.password)
+        return {"ok": True, **state}
+
+    @app.post("/api/auth/logout")
+    def api_auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        state = auth.logout(request, response)
+        return {"ok": True, **state}
+
     @app.get("/api/bootstrap")
-    def bootstrap() -> dict[str, Any]:
+    def bootstrap(request: Request) -> dict[str, Any]:
         today = db.today_str()
         entry_rows = conn.execute("SELECT * FROM entries ORDER BY trade_date DESC, id DESC").fetchall()
         rule_rows = conn.execute("SELECT * FROM rules ORDER BY hit_count DESC, id DESC").fetchall()
@@ -189,32 +211,43 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "hasAlpacaOvernight": market.has_alpaca_overnight(),
             "aiProvider": ai.resolve_provider(),
             "aiModels": ai.get_model_config(),
+            **auth.auth_state(request),
         }
 
     @app.get("/api/candles")
-    def api_candles(symbol: str = "SPX", interval: str = "15m", force: bool = False, extended: bool = True) -> dict[str, Any]:
+    def api_candles(
+        request: Request,
+        symbol: str = "SPX",
+        interval: str = "15m",
+        force: bool = False,
+        extended: bool = True,
+    ) -> dict[str, Any]:
+        allow_force = bool(force and auth.is_admin_request(request))
         try:
-            return market.get_candles(conn, symbol, interval, force=force, extended=extended)
+            return market.get_candles(conn, symbol, interval, force=allow_force, extended=extended)
         except market.MarketError as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/command")
-    def api_command(req: CommandReq) -> dict[str, Any]:
+    def api_command(req: CommandReq, request: Request) -> dict[str, Any]:
         parsed = market.parse_slash_command(req.command)
         if parsed["action"] == "tv":
             return {"ok": True, "action": "tv", "hint": "可直接按 Cmd+V 粘贴 TradingView 截图到右侧复盘卡"}
+        allow_force = bool(parsed["force"] and auth.is_admin_request(request))
         try:
-            data = market.get_candles(conn, parsed["symbol"], parsed["interval"], force=parsed["force"])
+            data = market.get_candles(conn, parsed["symbol"], parsed["interval"], force=allow_force)
         except market.MarketError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"ok": True, "action": "chart", "parsed": parsed, "chart": data}
 
     @app.post("/api/market/snapshot")
-    def api_market_snapshot(req: SnapshotReq) -> dict[str, Any]:
-        return market.get_multi_asset_snapshot(conn, req.symbols, days=req.days, force=req.force)
+    def api_market_snapshot(req: SnapshotReq, request: Request) -> dict[str, Any]:
+        allow_force = bool(req.force and auth.is_admin_request(request))
+        return market.get_multi_asset_snapshot(conn, req.symbols, days=req.days, force=allow_force)
 
     @app.post("/api/candles/import-csv")
-    def api_import_csv(req: CsvImportReq) -> dict[str, Any]:
+    def api_import_csv(req: CsvImportReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         try:
             count = market.import_csv_ohlcv(conn, req.symbol, req.interval, req.csv_text)
         except market.MarketError as exc:
@@ -238,7 +271,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"entries": [db.entry_to_dict(conn, r) for r in rows]}
 
     @app.post("/api/entries")
-    def create_entry(req: EntryCreateReq) -> dict[str, Any]:
+    def create_entry(req: EntryCreateReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         sym, _, label = market.normalize_symbol(req.symbol)
         iv = req.interval if req.interval in market.VALID_INTERVALS else "15m"
         tdate = req.trade_date.strip() or db.today_str()
@@ -277,7 +311,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "entry": db.entry_to_dict(conn, row), "stats": _build_stats(conn)}
 
     @app.patch("/api/entries/{entry_id}")
-    def patch_entry(entry_id: int, req: EntryPatchReq) -> dict[str, Any]:
+    def patch_entry(entry_id: int, req: EntryPatchReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         row = conn.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
         if not row:
             raise HTTPException(404, "复盘记录不存在")
@@ -321,8 +356,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "entry": db.entry_to_dict(conn, fresh), "stats": _build_stats(conn)}
 
     @app.post("/api/entries/{entry_id}/organize")
-    def organize_entry(entry_id: int, req: OrganizeReq | None = None) -> dict[str, Any]:
+    def organize_entry(entry_id: int, request: Request, req: OrganizeReq | None = None) -> dict[str, Any]:
         """将自由口述/随手写的交易复盘，用 Gemini 一键归类成：背景逻辑、实际执行/赔率测算、Should have done、Takeaway 铁律、偏差标签与关联标的。"""
+        auth.require_admin(request)
         row = conn.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
         if not row:
             raise HTTPException(404, "复盘记录不存在")
@@ -418,13 +454,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.delete("/api/entries/{entry_id}")
-    def delete_entry(entry_id: int) -> dict[str, Any]:
+    def delete_entry(entry_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         conn.execute("DELETE FROM entries WHERE id=?", (entry_id,))
         conn.commit()
         return {"ok": True, "stats": _build_stats(conn)}
 
     @app.post("/api/entries/{entry_id}/markers")
-    def add_marker(entry_id: int, req: MarkerCreateReq) -> dict[str, Any]:
+    def add_marker(entry_id: int, req: MarkerCreateReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         if not conn.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone():
             raise HTTPException(404, "复盘记录不存在")
         kind = req.kind if req.kind in ("buy", "sell", "missed", "mistake") else "missed"
@@ -444,7 +482,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "markerId": cur.lastrowid, "entry": db.entry_to_dict(conn, row), "stats": _build_stats(conn)}
 
     @app.patch("/api/markers/{marker_id}")
-    def patch_marker(marker_id: int, req: MarkerPatchReq) -> dict[str, Any]:
+    def patch_marker(marker_id: int, req: MarkerPatchReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         m = conn.execute("SELECT * FROM markers WHERE id=?", (marker_id,)).fetchone()
         if not m:
             raise HTTPException(404, "锚点不存在")
@@ -465,7 +504,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "entry": db.entry_to_dict(conn, row), "stats": _build_stats(conn)}
 
     @app.delete("/api/markers/{marker_id}")
-    def delete_marker(marker_id: int) -> dict[str, Any]:
+    def delete_marker(marker_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         m = conn.execute("SELECT entry_id FROM markers WHERE id=?", (marker_id,)).fetchone()
         if not m:
             raise HTTPException(404, "锚点不存在")
@@ -476,7 +516,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "entry": db.entry_to_dict(conn, row), "stats": _build_stats(conn)}
 
     @app.post("/api/entries/{entry_id}/attachments")
-    def upload_attachment(entry_id: int, req: AttachmentUploadReq) -> dict[str, Any]:
+    def upload_attachment(entry_id: int, req: AttachmentUploadReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         if not conn.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone():
             raise HTTPException(404, "复盘记录不存在")
         m = re.match(r"^data:image/(png|jpeg|jpg|webp);base64,(.+)$", req.data_url.strip(), re.S)
@@ -497,7 +538,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "entry": db.entry_to_dict(conn, row)}
 
     @app.delete("/api/attachments/{att_id}")
-    def delete_attachment(att_id: int) -> dict[str, Any]:
+    def delete_attachment(att_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         r = conn.execute("SELECT entry_id, filename FROM attachments WHERE id=?", (att_id,)).fetchone()
         if not r:
             raise HTTPException(404, "截图不存在")
@@ -517,7 +559,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return FileResponse(fp)
 
     @app.post("/api/rules")
-    def create_rule(req: RuleCreateReq) -> dict[str, Any]:
+    def create_rule(req: RuleCreateReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         text = req.rule_text.strip()
         if not text:
             raise HTTPException(400, "规则内容不能为空")
@@ -530,7 +573,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "rule": dict(row)}
 
     @app.post("/api/rules/{rule_id}/hit")
-    def hit_rule(rule_id: int) -> dict[str, Any]:
+    def hit_rule(rule_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         conn.execute("UPDATE rules SET hit_count = hit_count + 1 WHERE id=?", (rule_id,))
         conn.commit()
         row = conn.execute("SELECT * FROM rules WHERE id=?", (rule_id,)).fetchone()
@@ -539,13 +583,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "rule": dict(row)}
 
     @app.delete("/api/rules/{rule_id}")
-    def delete_rule(rule_id: int) -> dict[str, Any]:
+    def delete_rule(rule_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         conn.execute("DELETE FROM rules WHERE id=?", (rule_id,))
         conn.commit()
         return {"ok": True}
 
     @app.post("/api/ai/review")
-    def ai_review(req: AIReviewReq | None = None) -> dict[str, Any]:
+    def ai_review(request: Request, req: AIReviewReq | None = None) -> dict[str, Any]:
+        auth.require_admin(request)
         if not ai.is_configured():
             raise HTTPException(
                 400,
@@ -592,20 +638,24 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return [dict(r) for r in rows]
 
     @app.get("/api/coach/state")
-    def coach_state(force: bool = False) -> dict[str, Any]:
-        summary = morning.build_morning_summary(conn, force=force)
+    def coach_state(request: Request, force: bool = False) -> dict[str, Any]:
+        allow_force = bool(force and auth.is_admin_request(request))
+        summary = morning.build_morning_summary(conn, force=allow_force)
         day = db.today_str()
         msgs = _coach_messages(day)
         opening = morning.build_coach_opening(summary)
-        # 如果今天还没有对话，或者只有系统自动生成的首条旧开场白且本次是强刷/口径更新，同步为最新带时效戳的开场白
+        # 仅管理员允许写入/刷新首条开场白，访客只读查看
         if not msgs:
-            conn.execute(
-                "INSERT INTO coach_messages(session_day, role, content, regime, created_at) VALUES (?, 'agent', ?, ?, ?)",
-                (day, opening, summary["regime"], db.now_iso()),
-            )
-            conn.commit()
-            msgs = _coach_messages(day)
-        elif len(msgs) == 1 and msgs[0]["role"] == "agent" and (force or "🕒 时效：" not in msgs[0]["content"]):
+            if auth.is_admin_request(request):
+                conn.execute(
+                    "INSERT INTO coach_messages(session_day, role, content, regime, created_at) VALUES (?, 'agent', ?, ?, ?)",
+                    (day, opening, summary["regime"], db.now_iso()),
+                )
+                conn.commit()
+                msgs = _coach_messages(day)
+            else:
+                msgs = [{"id": 0, "session_day": day, "role": "agent", "content": opening, "regime": summary["regime"], "created_at": db.now_iso()}]
+        elif auth.is_admin_request(request) and len(msgs) == 1 and msgs[0]["role"] == "agent" and (allow_force or "🕒 时效：" not in msgs[0]["content"]):
             conn.execute(
                 "UPDATE coach_messages SET content=?, regime=?, created_at=? WHERE id=?",
                 (opening, summary["regime"], db.now_iso(), msgs[0]["id"]),
@@ -622,7 +672,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/coach/reset")
-    def coach_reset() -> dict[str, Any]:
+    def coach_reset(request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         day = db.today_str()
         conn.execute("DELETE FROM coach_messages WHERE session_day=?", (day,))
         summary = morning.build_morning_summary(conn, force=True)
@@ -642,7 +693,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/coach/reply")
-    def coach_reply(req: CoachReplyReq) -> dict[str, Any]:
+    def coach_reply(req: CoachReplyReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         user_msg = (req.message or "").strip()
         if not user_msg:
             raise HTTPException(400, "请输入你的回复")
@@ -764,8 +816,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/coach/commit")
-    def coach_commit() -> dict[str, Any]:
+    def coach_commit(request: Request) -> dict[str, Any]:
         """把今天与主动波动教练的对话直接沉淀为一条可追踪的复盘日记/下注计划。"""
+        auth.require_admin(request)
         day = db.today_str()
         msgs = _coach_messages(day)
         if not msgs:
@@ -810,12 +863,20 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     # ---------- Morning Desk (Top-Down K-Line Snapshot) & Daily Plan Sign-Off ----------
     @app.get("/api/morning/summary")
-    def api_morning_summary(force: bool = False) -> dict[str, Any]:
-        return {"ok": True, **morning.build_morning_summary(conn, force=force)}
+    def api_morning_summary(request: Request, force: bool = False) -> dict[str, Any]:
+        allow_force = bool(force and auth.is_admin_request(request))
+        return {"ok": True, **morning.build_morning_summary(conn, force=allow_force)}
 
     @app.get("/api/morning/charts")
-    def api_morning_charts(interval: str = "4h", section: str = "", force: bool = False, extended: bool = True) -> dict[str, Any]:
-        return {"ok": True, **morning.build_morning_charts(conn, interval=interval, section=section, force=force, extended=extended)}
+    def api_morning_charts(
+        request: Request,
+        interval: str = "4h",
+        section: str = "",
+        force: bool = False,
+        extended: bool = True,
+    ) -> dict[str, Any]:
+        allow_force = bool(force and auth.is_admin_request(request))
+        return {"ok": True, **morning.build_morning_charts(conn, interval=interval, section=section, force=allow_force, extended=extended)}
 
     @app.get("/api/plans/today")
     def api_plan_today(plan_date: str = "") -> dict[str, Any]:
@@ -830,7 +891,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/plans/today")
-    def api_plan_upsert(req: DailyPlanUpsertReq) -> dict[str, Any]:
+    def api_plan_upsert(req: DailyPlanUpsertReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         d = req.plan_date.strip() or db.today_str()
         now = db.now_iso()
         existing = conn.execute("SELECT * FROM daily_plans WHERE plan_date=?", (d,)).fetchone()
@@ -961,7 +1023,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, **outlook}
 
     @app.post("/api/events")
-    def api_create_event(req: MarketEventCreateReq) -> dict[str, Any]:
+    def api_create_event(req: MarketEventCreateReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         ev_date = req.event_date.strip()
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ev_date):
             raise HTTPException(400, "事件日期格式需为 YYYY-MM-DD")
@@ -998,7 +1061,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True, "event": ev_obj}
 
     @app.delete("/api/events/{event_id}")
-    def api_delete_event(event_id: int) -> dict[str, Any]:
+    def api_delete_event(event_id: int, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
         conn.execute("DELETE FROM market_events WHERE id=?", (event_id,))
         conn.commit()
         return {"ok": True}

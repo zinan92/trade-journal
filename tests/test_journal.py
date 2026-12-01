@@ -642,6 +642,55 @@ def test_clean_extended_spikes_and_rth_filter(tmp_path: Path, monkeypatch) -> No
     assert rth_res["barCount"] == 2
 
 
+def test_public_readonly_spectator_and_admin_password_login(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path / "tj_auth"))
+    monkeypatch.setenv("TRADE_JOURNAL_ADMIN_PASSWORD", "super-secret-park-pass")
+    monkeypatch.setenv("TRADE_JOURNAL_SECURE_COOKIES", "0")
+
+    client = TestClient(app_mod.create_app(tmp_path / "tj_auth" / "journal.db"))
+
+    # 1. 健康检查与公开只读接口正常开放
+    assert client.get("/healthz").json() == {"ok": True}
+    boot = client.get("/api/bootstrap")
+    assert boot.status_code == 200
+    assert boot.json()["authEnabled"] is True
+    assert boot.json()["isAdmin"] is False
+    assert boot.json()["canEdit"] is False
+    assert client.get("/api/calendar?month=2026-12").status_code == 200
+    assert client.get("/api/events?month=2026-12").status_code == 200
+
+    # 2. 访客禁止写入、删除、改计划、加事件或消耗 AI
+    assert client.post("/api/entries", json={"symbol": "NVDA", "title": "访客非法写入"}).status_code == 401
+    assert client.post("/api/plans/today", json={"step1_note": "非法修改"}).status_code == 401
+    assert client.post("/api/rules", json={"rule_text": "非法铁律"}).status_code == 401
+    assert client.post("/api/events", json={"event_date": "2026-12-05", "title": "非法事件"}).status_code == 401
+    assert client.post("/api/ai/review", json={}).status_code == 401
+    assert client.post("/api/coach/reply", json={"message": "hello"}).status_code == 401
+
+    # 3. 错误密码被拒
+    bad = client.post("/api/auth/login", json={"password": "wrong"})
+    assert bad.status_code == 401
+
+    # 4. 正确密码登录后获得 HttpOnly Cookie，解锁全部写入能力
+    ok = client.post("/api/auth/login", json={"password": "super-secret-park-pass"})
+    assert ok.status_code == 200
+    assert ok.json()["isAdmin"] is True and ok.json()["canEdit"] is True
+
+    me = client.get("/api/auth/me").json()
+    assert me["isAdmin"] is True and me["canEdit"] is True
+
+    ce = client.post("/api/entries", json={"symbol": "GOLD", "title": "管理员正式复盘"})
+    assert ce.status_code == 200
+    assert ce.json()["entry"]["title"] == "管理员正式复盘"
+
+    # 5. 退出登录后重新回到只读围观态
+    lo = client.post("/api/auth/logout")
+    assert lo.status_code == 200
+    assert lo.json()["canEdit"] is False
+    assert client.post("/api/entries", json={"symbol": "NVDA", "title": "退出后写入"}).status_code == 401
+
+
+
 
 
 

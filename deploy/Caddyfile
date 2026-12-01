@@ -1,0 +1,5 @@
+# 追加到服务器 /etc/caddy/Caddyfile 末尾（保留现有 xuanti.park-ai-intel.com 不覆盖）；Caddy 自动签发 HTTPS 证书。
+journal.park-ai-intel.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8796
+}
