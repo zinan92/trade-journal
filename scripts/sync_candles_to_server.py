@@ -29,6 +29,7 @@ from trade_journal import db, morning  # noqa: E402
 def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, object]:
     """刷新本机 SQLite 中的 48 标的公开行情与 VIX 体温计。"""
     conn = db.connect()
+    db.init_db(conn)
     try:
         summary = morning.build_morning_summary(conn, force=force)
         vix_price = (summary.get("vix") or {}).get("price")
