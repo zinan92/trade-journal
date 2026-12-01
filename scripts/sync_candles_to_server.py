@@ -135,7 +135,7 @@ def main() -> int:
     else:
         print("[1/3] Skipped local fetch (--skip-fetch)", flush=True)
 
-    src_db = db.db_path()
+    src_db = db.default_db_path()
     with tempfile.TemporaryDirectory(prefix="tj-sync-") as td:
         tmp_db = Path(td) / "public_candles.db"
         c_cnt, m_cnt = export_public_candles(src_db, tmp_db)
