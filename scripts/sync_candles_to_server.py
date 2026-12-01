@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -75,17 +77,39 @@ def push_and_merge(
     remote_db: str,
     remote_user: str,
 ) -> str:
-    """上传临时公开行情库并在远端 SQLite WAL 模式在线原子合并（零停机）。"""
+    """gzip 压缩上传临时公开行情库，并在远端 SQLite WAL 模式在线原子合并（零停机）。"""
+    gz_path = tmp_db.with_suffix(".db.gz")
+    with tmp_db.open("rb") as f_in, gzip.open(gz_path, "wb", compresslevel=6) as f_out:
+        shutil.copyfileobj(f_in, f_out)
+    print(f"      Compressed payload: {gz_path.stat().st_size // 1024} KB", flush=True)
+
+    remote_gz = f"/tmp/tj_public_candles_{os.getpid()}.db.gz"
     remote_tmp = f"/tmp/tj_public_candles_{os.getpid()}.db"
-    ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+    ssh_opts = [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=20",
+        "-o", "ServerAliveInterval=10",
+        "-o", "ServerAliveCountMax=3",
+    ]
     if ssh_key:
         ssh_opts += ["-i", os.path.expanduser(ssh_key)]
 
-    subprocess.run(["scp", "-q", *ssh_opts, str(tmp_db), f"{ssh_target}:{remote_tmp}"], check=True)
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            subprocess.run(["scp", "-q", *ssh_opts, str(gz_path), f"{ssh_target}:{remote_gz}"], check=True)
+            last_exc = None
+            break
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            time.sleep(2 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
 
     merge_cmd = f"""
 set -euo pipefail
-trap 'rm -f "{remote_tmp}"' EXIT
+trap 'rm -f "{remote_gz}" "{remote_tmp}"' EXIT
+gzip -df "{remote_gz}"
 chmod 644 "{remote_tmp}"
 sudo -u {remote_user} python3 - <<'PY'
 import sqlite3
