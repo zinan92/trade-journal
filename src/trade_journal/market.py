@@ -583,6 +583,10 @@ def save_candles(
     return int(cnt)
 
 
+def _cache_only_mode() -> bool:
+    return (os.environ.get("TRADE_JOURNAL_CACHE_ONLY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_candles(
     conn: sqlite3.Connection,
     symbol: str,
@@ -608,7 +612,7 @@ def get_candles(
             stale = True
 
     source = "cache"
-    if (stale or not meta_row) and allow_network:
+    if (stale or not meta_row) and allow_network and not _cache_only_mode():
         try:
             bars, info = fetch_yahoo_candles(sym, iv)
             save_candles(
@@ -695,7 +699,7 @@ def prefetch_candles_batch(
             norm_list.append(sym)
 
     to_fetch: list[str] = []
-    if allow_network:
+    if allow_network and not _cache_only_mode():
         for sym in norm_list:
             if force:
                 to_fetch.append(sym)
