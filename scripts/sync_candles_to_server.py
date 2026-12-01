@@ -3,7 +3,7 @@
 
 设计边界：
 - 仅同步公开的 `candles` 与 `cache_meta` 两张行情表，绝不读取或上传任何个人复盘日记、盘前计划、铁律或教练对话。
-- 远端通过 SQLite WAL 事务在线合并，无需重启 `trade-journal.service`，访客零中断。
+- 默认只增量同步最近 30 天内的 K 线（gzip 后仅 ~200-400 KB），通过单条 SSH 管道直传并在远端 SQLite WAL 事务内热合并，无需重启服务、访客零中断。
 
 用法：
   SYNC_SSH_TARGET=ubuntu@<server-ip> PYTHONPATH=src python3 scripts/sync_candles_to_server.py
@@ -39,7 +39,6 @@ def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, 
         for iv in intervals:
             if iv == "1d":
                 continue  # 已由 build_morning_summary 刷新
-            # 周线变化慢，仅在过期或显式要求时刷新；盘中周期每次强制刷新
             iv_force = force if iv != "1wk" else False
             morning.build_morning_charts(conn, interval=iv, force=iv_force)
         return {"vix": vix_price, "stocks": stock_cnt, "intervals": intervals}
@@ -47,18 +46,22 @@ def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, 
         conn.close()
 
 
-def export_public_candles(src_db: Path, dst_db: Path) -> tuple[int, int]:
-    """仅导出 candles 与 cache_meta 两张公开行情表。"""
+def export_public_candles(src_db: Path, dst_db: Path, recent_days: int = 30) -> tuple[int, int]:
+    """仅导出 candles（默认最近 N 天增量，0=全量）与 cache_meta 两张公开行情表。"""
     src = sqlite3.connect(str(src_db), timeout=30.0)
     dst = sqlite3.connect(str(dst_db))
     try:
         counts: dict[str, int] = {}
+        cutoff = int(time.time()) - recent_days * 86400 if recent_days > 0 else 0
         for tbl in ("candles", "cache_meta"):
             row = src.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone()
             if not row:
                 raise RuntimeError(f"源数据库缺少表: {tbl}")
             dst.execute(row[0])
-            rows = src.execute(f"SELECT * FROM {tbl}").fetchall()
+            if tbl == "candles" and cutoff > 0:
+                rows = src.execute("SELECT * FROM candles WHERE ts >= ?", (cutoff,)).fetchall()
+            else:
+                rows = src.execute(f"SELECT * FROM {tbl}").fetchall()
             if rows:
                 ph = ",".join("?" * len(rows[0]))
                 dst.executemany(f"INSERT OR REPLACE INTO {tbl} VALUES ({ph})", rows)
@@ -77,11 +80,12 @@ def push_and_merge(
     remote_db: str,
     remote_user: str,
 ) -> str:
-    """gzip 压缩上传临时公开行情库，并在远端 SQLite WAL 模式在线原子合并（零停机）。"""
+    """gzip 压缩后经单条 SSH 管道上传，并在远端 SQLite WAL 模式在线原子合并（零停机）。"""
     gz_path = tmp_db.with_suffix(".db.gz")
     with tmp_db.open("rb") as f_in, gzip.open(gz_path, "wb", compresslevel=6) as f_out:
         shutil.copyfileobj(f_in, f_out)
-    print(f"      Compressed payload: {gz_path.stat().st_size // 1024} KB", flush=True)
+    payload = gz_path.read_bytes()
+    print(f"      Compressed payload: {len(payload) // 1024} KB", flush=True)
 
     remote_gz = f"/tmp/tj_public_candles_{os.getpid()}.db.gz"
     remote_tmp = f"/tmp/tj_public_candles_{os.getpid()}.db"
@@ -94,58 +98,42 @@ def push_and_merge(
     if ssh_key:
         ssh_opts += ["-i", os.path.expanduser(ssh_key)]
 
+    remote_cmd = (
+        f"set -euo pipefail; "
+        f"trap 'rm -f {remote_gz} {remote_tmp}' EXIT; "
+        f"cat > {remote_gz}; "
+        f"gzip -df {remote_gz}; "
+        f"chmod 644 {remote_tmp}; "
+        f"sudo -u {remote_user} python3 -c \""
+        f"import sqlite3; "
+        f"dst=sqlite3.connect('{remote_db}', timeout=30.0); "
+        f"dst.execute('PRAGMA busy_timeout=30000'); "
+        f"dst.execute(\\\"ATTACH DATABASE '{remote_tmp}' AS src\\\"); "
+        f"dst.execute('BEGIN IMMEDIATE'); "
+        f"dst.execute('INSERT OR REPLACE INTO candles SELECT * FROM src.candles'); "
+        f"dst.execute('INSERT OR REPLACE INTO cache_meta SELECT * FROM src.cache_meta'); "
+        f"dst.commit(); "
+        f"print('MERGED candles=%d series=%d latest=%s' % ("
+        f"dst.execute('SELECT count(*) FROM candles').fetchone()[0], "
+        f"dst.execute('SELECT count(*) FROM cache_meta').fetchone()[0], "
+        f"dst.execute('SELECT max(fetched_at) FROM cache_meta').fetchone()[0])); "
+        f"dst.close()\""
+    )
+
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
-            subprocess.run(["scp", "-q", *ssh_opts, str(gz_path), f"{ssh_target}:{remote_gz}"], check=True)
-            last_exc = None
-            break
-        except subprocess.CalledProcessError as exc:
-            last_exc = exc
-            time.sleep(2 * (attempt + 1))
-    if last_exc is not None:
-        raise last_exc
-
-    merge_cmd = f"""
-set -euo pipefail
-trap 'rm -f "{remote_gz}" "{remote_tmp}"' EXIT
-gzip -df "{remote_gz}"
-chmod 644 "{remote_tmp}"
-sudo -u {remote_user} python3 - <<'PY'
-import sqlite3
-dst = sqlite3.connect("{remote_db}", timeout=30.0)
-dst.execute("PRAGMA busy_timeout=30000")
-dst.execute("ATTACH DATABASE '{remote_tmp}' AS src")
-dst.execute("BEGIN IMMEDIATE")
-dst.execute("INSERT OR REPLACE INTO candles SELECT * FROM src.candles")
-dst.execute("INSERT OR REPLACE INTO cache_meta SELECT * FROM src.cache_meta")
-dst.commit()
-c_cnt = dst.execute("SELECT count(*) FROM candles").fetchone()[0]
-m_cnt = dst.execute("SELECT count(*) FROM cache_meta").fetchone()[0]
-latest = dst.execute("SELECT max(fetched_at) FROM cache_meta").fetchone()[0]
-dst.close()
-print(f"MERGED candles={{c_cnt}} series={{m_cnt}} latest={{latest}}")
-PY
-"""
-    res = None
-    last_exc = None
-    for attempt in range(3):
-        try:
             res = subprocess.run(
-                ["ssh", *ssh_opts, ssh_target, "bash -s"],
-                input=merge_cmd,
-                text=True,
+                ["ssh", *ssh_opts, ssh_target, remote_cmd],
+                input=payload,
                 capture_output=True,
                 check=True,
             )
-            last_exc = None
-            break
+            return res.stdout.decode("utf-8", errors="replace").strip()
         except subprocess.CalledProcessError as exc:
             last_exc = exc
             time.sleep(2 * (attempt + 1))
-    if last_exc is not None or res is None:
-        raise last_exc or RuntimeError("ssh merge failed")
-    return res.stdout.strip()
+    raise last_exc or RuntimeError("ssh sync failed")
 
 
 def main() -> int:
@@ -155,6 +143,7 @@ def main() -> int:
     parser.add_argument("--remote-db", default=os.environ.get("SYNC_REMOTE_DB", "/var/lib/trade-journal/journal.db"))
     parser.add_argument("--remote-user", default=os.environ.get("SYNC_REMOTE_USER", "tradejournal"))
     parser.add_argument("--intervals", default=os.environ.get("SYNC_INTERVALS", "4h,15m,1d,1wk"))
+    parser.add_argument("--recent-days", type=int, default=int(os.environ.get("SYNC_RECENT_DAYS", "30")), help="Only export candles within recent N days (0=full)")
     parser.add_argument("--skip-fetch", action="store_true", help="Only push existing local candles without re-fetching Yahoo")
     args = parser.parse_args()
 
@@ -173,7 +162,7 @@ def main() -> int:
     src_db = db.default_db_path()
     with tempfile.TemporaryDirectory(prefix="tj-sync-") as td:
         tmp_db = Path(td) / "public_candles.db"
-        c_cnt, m_cnt = export_public_candles(src_db, tmp_db)
+        c_cnt, m_cnt = export_public_candles(src_db, tmp_db, recent_days=args.recent_days)
         print(f"[2/3] Exported public-only SQLite ({c_cnt} candles, {m_cnt} series, {tmp_db.stat().st_size // 1024} KB)", flush=True)
         out = push_and_merge(tmp_db, args.target, args.key, args.remote_db, args.remote_user)
         print(f"[3/3] Remote hot-merge done in {time.time() - t0:.1f}s: {out}", flush=True)
