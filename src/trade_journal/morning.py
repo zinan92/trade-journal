@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from statistics import median
 from typing import Any
 
-from . import db, events, market
+from . import db, events, market, signals
 
 MORNING_SECTIONS: list[dict[str, Any]] = [
     {
@@ -528,8 +528,10 @@ def build_morning_charts(
     syms = [it["symbol"] for s in target_sections for it in s["items"]]
     data_map = market.prefetch_candles_batch(conn, syms, iv, force=force, allow_network=allow_network, extended=extended)
 
-    # 如果还要标注昨日日线涨跌幅，顺便从本地日线缓存读取（不触发网络）
+    # 如果还要标注昨日日线涨跌幅和周线静态 Background，从本地缓存零网络读取
     daily_cache = market.prefetch_candles_batch(conn, syms, "1d", force=False, allow_network=False)
+    weekly_cache = market.prefetch_candles_batch(conn, syms, "1wk", force=False, allow_network=False)
+    core_sig_map = signals.scan_core_signals(conn, extended=extended).get("bySymbol", {})
 
     sections_out: list[dict[str, Any]] = []
     for sec in target_sections:
@@ -538,6 +540,8 @@ def build_morning_charts(
             sym = item["symbol"]
             d = data_map.get(sym)
             d1 = daily_cache.get(sym)
+            dw = weekly_cache.get(sym)
+            wk_bg = signals.compute_visible_range((dw or {}).get("candles") or [], window_bars=78) if dw else None
             if not d or not d.get("candles"):
                 cards.append(
                     {
@@ -549,6 +553,8 @@ def build_morning_charts(
                         "dayPct": d1["changePct"] if d1 else None,
                         "barPct": None,
                         "posPct": None,
+                        "wkBg": wk_bg,
+                        "signalBadges": [],
                         "barCount": 0,
                         "candles": [],
                     }
@@ -556,11 +562,24 @@ def build_morning_charts(
                 continue
 
             bars = d["candles"][-bar_limit:]
-            lows = [b["low"] for b in bars]
-            highs = [b["high"] for b in bars]
-            lo, hi = min(lows), max(highs)
-            last_c = bars[-1]["close"]
-            pos_pct = round(((last_c - lo) / (hi - lo)) * 100.0, 1) if hi > lo else 50.0
+            # 区间位置严格对齐主屏默认可见 K 线窗口（68 根），做到“所见即所算”
+            vis_rng = signals.compute_visible_range(bars, window_bars=signals.VISIBLE_RANGE_BARS)
+            pos_pct = vis_rng["posPct"]
+            sig_info = core_sig_map.get(sym)
+            if sig_info:
+                sig_badges = sig_info.get("badges") or []
+            elif iv == "4h":
+                w_list = signals.detect_wick_rejections(bars, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=6)
+                fade = signals.detect_momentum_fade(bars, window_bars=signals.VISIBLE_RANGE_BARS)
+                sig_badges = []
+                if w_list:
+                    lw = w_list[-1]
+                    sig_badges.append({"text": f"{'↘' if lw['bias']=='short' else '⤴'} 4H长{'上' if lw['bias']=='short' else '下'}影", "tone": "bear" if lw["bias"] == "short" else "bull"})
+                if fade:
+                    sig_badges.append({"text": fade["label"], "tone": "bear" if fade["bias"] == "short" else "bull"})
+                sig_badges = sig_badges[:2]
+            else:
+                sig_badges = []
             compact = [
                 {
                     "time": b["time"],
@@ -581,6 +600,8 @@ def build_morning_charts(
                     "dayPct": d1["changePct"] if d1 else d["changePct"],
                     "barPct": d["changePct"],
                     "posPct": pos_pct,
+                    "wkBg": wk_bg,
+                    "signalBadges": sig_badges,
                     "barCount": len(compact),
                     "candles": compact,
                 }

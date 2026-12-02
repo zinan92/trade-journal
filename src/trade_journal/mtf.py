@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from . import market
+from . import market, signals
 
 MTF_INTERVALS = ("1wk", "4h", "15m", "5m")
 
@@ -618,14 +618,43 @@ def build_mtf_analysis(
     bars_15m = raw_frames["15m"].get("candles") or []
     bars_5m = raw_frames["5m"].get("candles") or []
 
-    # 周线（约 1.5 年极大区间）与 4H（约 100 根中级区间）分析
-    a_1wk = _analyze_range_and_regime(bars_1wk, lookback=78, level_name="周线大级别")
-    a_4h = _analyze_range_and_regime(bars_4h, lookback=100, level_name="4H 中级别")
-    a_15m = _analyze_range_and_regime(bars_15m, lookback=96, level_name="15m 结构")
-    a_5m = _analyze_range_and_regime(bars_5m, lookback=96, level_name="5m 执行")
+    # 周线（静态大背景 78 周）与 4H（对齐主屏可见局部箱体 68 根）分析
+    a_1wk = _analyze_range_and_regime(bars_1wk, lookback=78, level_name="周线背景")
+    if a_1wk.get("rangeLow") and bars_1wk:
+        px_w = float(bars_1wk[-1]["close"])
+        a_1wk["distLowPct"] = round((px_w - float(a_1wk["rangeLow"])) / px_w * 100.0, 1) if px_w > 0 else None
+        a_1wk["distHighPct"] = round((float(a_1wk["rangeHigh"]) - px_w) / px_w * 100.0, 1) if px_w > 0 else None
+    a_4h = _analyze_range_and_regime(bars_4h, lookback=signals.VISIBLE_RANGE_BARS, level_name="4H 局部箱体")
+    a_15m = _analyze_range_and_regime(bars_15m, lookback=signals.VISIBLE_RANGE_BARS, level_name="15m 结构")
+    a_5m = _analyze_range_and_regime(bars_5m, lookback=signals.VISIBLE_RANGE_BARS, level_name="5m 执行")
 
     a_15m["pattern"] = detect_classic_pattern(bars_15m)
     a_5m["pattern"] = detect_classic_pattern(bars_5m)
+
+    # 长影线回收 + 抛物线减速 / MACD 背离分析
+    wicks_4h = signals.detect_wick_rejections(bars_4h, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=12)
+    fade_4h = signals.detect_momentum_fade(bars_4h, window_bars=signals.VISIBLE_RANGE_BARS)
+    bias_4h_wick = wicks_4h[-1]["bias"] if wicks_4h else (fade_4h["bias"] if fade_4h else None)
+    wicks_15m = signals.detect_wick_rejections(
+        bars_15m,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        recent_scan=8,
+        min_pos_for_short=70.0,
+        max_pos_for_long=30.0,
+        bias_filter=bias_4h_wick,
+    )
+    fade_15m = signals.detect_momentum_fade(bars_15m, window_bars=signals.VISIBLE_RANGE_BARS)
+
+    a_4h["wicks"] = wicks_4h[-3:]
+    a_4h["fade"] = fade_4h
+    a_4h["wickBias"] = bias_4h_wick
+    a_15m["wicks"] = wicks_15m[-3:]
+    a_15m["fade"] = fade_15m
+
+    # 若 4H 有明确的长影线定调且用户未手动指定多空，优先按 4H 长影线方向定调
+    effective_side = side
+    if side.lower().strip() not in ("long", "short") and wicks_4h:
+        effective_side = wicks_4h[-1]["bias"]
 
     # 优先取 5m / 15m / 4h / 1wk 的最新价
     live_src = next((raw_frames[iv] for iv in ("5m", "15m", "4h", "1wk") if raw_frames[iv].get("candles")), raw_frames["4h"])
@@ -640,25 +669,28 @@ def build_mtf_analysis(
         tf_5m=a_5m,
         bars_15m=plan_bars_15m,
         bars_5m=bars_5m,
-        side=side,
+        side=effective_side,
     )
 
     frames_out: dict[str, Any] = {}
     meta_map = {
-        "1wk": ("1W 周线", "大位置 · 强趋势 vs 震荡", a_1wk),
-        "4h": ("4H 四小时", "中期位置 · 中级区间", a_4h),
-        "15m": ("15M 十五分钟", "结构形态 · 交易计划", a_15m),
-        "5m": ("5M 五分钟", "精细形态 · 入场执行", a_5m),
+        "1wk": ("1W 周线", "静态大背景 · 宏观空间", a_1wk),
+        "4h": ("4H 四小时", "局部箱体 · 定方向", a_4h),
+        "15m": ("15M 十五分钟", "结构形态 · 影线扳机", a_15m),
+        "5m": ("5M 五分钟", "精细结构 · 入场执行", a_5m),
     }
     for iv in MTF_INTERVALS:
         title, role, analysis = meta_map[iv]
         bars = raw_frames[iv].get("candles") or []
         lim = MTF_BAR_LIMITS[iv]
+        clipped = bars[-lim:] if len(bars) > lim else bars
+        macd_series = signals.compute_macd(bars)[-len(clipped):] if iv in ("4h", "15m") else []
         frames_out[iv] = {
             "interval": iv,
             "title": title,
             "role": role,
-            "candles": bars[-lim:] if len(bars) > lim else bars,
+            "candles": clipped,
+            "macd": macd_series,
             "analysis": analysis,
             "error": errors.get(iv),
         }

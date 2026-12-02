@@ -82,6 +82,10 @@
     zoomSymbol: null,
     zoomInterval: 'mtf',
     zoomSide: 'auto',
+    mtfShowMacd: false,
+    alertsEnabled: true,
+    activeAlerts: [],
+    signalTimer: null,
     autoRefresh: localStorage.getItem('tj_auto_refresh') !== '0',
     autoTimer: null,
     autoTickCount: 0,
@@ -1315,14 +1319,30 @@
         const pct = card.dayPct;
         const pctCls = pct === null || pct === undefined ? '' : (pct >= 0 ? 'up' : 'dn');
         const pctTxt = pct === null || pct === undefined ? '--' : `${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%`;
-        const posTxt = card.posPct !== null && card.posPct !== undefined ? `区间位置 ${card.posPct}%` : '暂无数据';
+        const posLabel = iv === '1wk' ? '1W' : iv.toUpperCase();
+        let bgHtml = '';
+        if (iv !== '1wk' && card.wkBg && card.wkBg.posPct !== null && card.wkBg.posPct !== undefined) {
+          const wp = card.wkBg.posPct;
+          const wkEdgeCls = wp <= 22 ? 'mc-wk-edge low' : (wp >= 78 ? 'mc-wk-edge high' : '');
+          const roomTxt = wp <= 25 && card.wkBg.distLowPct != null
+            ? `(距底${card.wkBg.distLowPct}%)`
+            : (wp >= 75 && card.wkBg.distHighPct != null ? `(距顶${card.wkBg.distHighPct}%)` : '');
+          bgHtml = `<span class="${wkEdgeCls}" title="周线静态背景：${card.wkBg.low}–${card.wkBg.high}">W ${wp}%${roomTxt}</span> · `;
+        }
+        const posTxt = card.posPct !== null && card.posPct !== undefined
+          ? `${bgHtml}${posLabel} ${card.posPct}%`
+          : '暂无数据';
+        const sigBadgesHtml = (card.signalBadges || []).length
+          ? `<div class="mc-sig-pills">${card.signalBadges.map((b) => `<span class="mc-sig-pill ${esc(b.tone || '')}">${esc(b.text)}</span>`).join('')}</div>`
+          : '';
         return `
           <article class="m-card" data-ckey="${esc(key)}" data-sym="${esc(card.symbol)}">
-            <div class="mc-head" data-zsym="${esc(card.symbol)}" title="点击放大查看或切换周期">
+            <div class="mc-head" data-zsym="${esc(card.symbol)}" title="点击放大查看四联图（1W/4H/15M/5M）">
               <div class="mc-left">
                 <div class="mc-sym-row">
                   <span class="mc-sym">${esc(card.symbol)}</span>
                   <span class="mc-subtag">${esc(card.subtag)}</span>
+                  ${sigBadgesHtml}
                 </div>
                 <span class="mc-name">${esc(card.name)}</span>
               </div>
@@ -1603,6 +1623,8 @@
       renderMtfPlanBar(plan);
 
       const order = ['1wk', '4h', '15m', '5m'];
+      $('btnMtfMacd')?.classList.remove('hidden');
+      $('btnMtfMacd')?.classList.toggle('on', S.mtfShowMacd);
       grid.innerHTML = order.map((iv) => {
         const f = (data.frames || {})[iv] || {};
         const a = f.analysis || {};
@@ -1615,18 +1637,44 @@
             <span class="mtf-badge ${posCls}">${esc(a.positionLabel || '--')} ${a.positionPct ?? '--'}%</span>
             <span class="mtf-badge ${regCls}">${esc(a.regimeLabel || '--')}</span>
           `;
+          if (iv === '1wk' && a.distLowPct != null && a.positionPct <= 30) {
+            badgesHtml += `<span class="mtf-badge bull">距大低 ${a.distLowPct}%</span>`;
+          } else if (iv === '1wk' && a.distHighPct != null && a.positionPct >= 70) {
+            badgesHtml += `<span class="mtf-badge bear">距大高 ${a.distHighPct}%</span>`;
+          }
+          if (iv === '4h' && (a.wicks || []).length) {
+            const lw = a.wicks[a.wicks.length - 1];
+            badgesHtml += `<span class="mtf-badge ${lw.bias === 'short' ? 'bear' : 'bull'}">${esc(lw.label)}</span>`;
+          }
+          if (iv === '4h' && a.fade) {
+            badgesHtml += `<span class="mtf-badge ${a.fade.bias === 'short' ? 'bear' : 'bull'}">${esc(a.fade.label)}</span>`;
+          }
         } else {
           const pat = a.pattern;
           badgesHtml = pat
             ? `<span class="mtf-badge pat">✦ ${esc(pat.name)}</span>`
             : `<span class="mtf-badge muted">暂无明显经典形态</span>`;
+          if (iv === '15m' && (a.wicks || []).length) {
+            const lw = a.wicks[a.wicks.length - 1];
+            badgesHtml += `<span class="mtf-badge ${lw.bias === 'short' ? 'bear' : 'bull'}">🎯 ${esc(lw.label)}</span>`;
+          }
+          if (iv === '15m' && a.fade) {
+            badgesHtml += `<span class="mtf-badge ${a.fade.bias === 'short' ? 'bear' : 'bull'}">${esc(a.fade.label)}</span>`;
+          }
           if (plan) {
             badgesHtml += `<span class="mtf-badge ${plan.side === 'long' ? 'bull' : 'bear'}">已标 Entry / SL / TP</span>`;
           }
         }
-        const subText = isMacro
-          ? (a.summary || '')
-          : (a.pattern ? a.pattern.description : `15m/5m 区间 ${a.rangeLow ?? '--'} – ${a.rangeHigh ?? '--'} · ${a.regimeLabel || ''}`);
+        const subParts = [];
+        if (isMacro) {
+          subParts.push(a.summary || '');
+          if (a.fade && a.fade.detail) subParts.push(a.fade.detail);
+        } else {
+          subParts.push(a.pattern ? a.pattern.description : `15m/5m 区间 ${a.rangeLow ?? '--'} – ${a.rangeHigh ?? '--'} · ${a.regimeLabel || ''}`);
+          if (a.fade && a.fade.detail) subParts.push(a.fade.detail);
+        }
+        const subText = subParts.filter(Boolean).join(' ｜ ');
+        const showMacdPane = S.mtfShowMacd && (iv === '4h' || iv === '15m');
         return `
           <div class="mtf-pane">
             <div class="mtf-pane-head">
@@ -1640,6 +1688,7 @@
               <div class="mtf-pane-sub" title="${esc(subText)}">${esc(subText)}</div>
             </div>
             <div class="mtf-pane-chart" id="mtfChart_${esc(iv)}"></div>
+            ${showMacdPane ? `<div class="mtf-macd-chart" id="mtfMacd_${esc(iv)}"></div>` : ''}
           </div>
         `;
       }).join('');
@@ -1797,14 +1846,76 @@
           }
         }
 
+        // 在 4H 与 15M 标出有效长影线回收 + 抛物线减速/MACD 背离拐点
+        if ((iv === '4h' || iv === '15m') && Array.isArray(a.wicks)) {
+          a.wicks.forEach((w) => {
+            if (!barTimeSet.has(w.time)) return;
+            const isShort = w.bias === 'short';
+            markers.push({
+              time: w.time,
+              position: isShort ? 'aboveBar' : 'belowBar',
+              color: isShort ? '#ea580c' : '#0d9488',
+              shape: isShort ? 'arrowDown' : 'arrowUp',
+              text: isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`,
+            });
+          });
+        }
+        if ((iv === '4h' || iv === '15m') && a.fade && barTimeSet.has(a.fade.time)) {
+          const isShort = a.fade.bias === 'short';
+          markers.push({
+            time: a.fade.time,
+            position: isShort ? 'aboveBar' : 'belowBar',
+            color: '#9333ea',
+            shape: 'circle',
+            text: a.fade.label,
+          });
+        }
+
         if (markers.length) {
           markers.sort((x, y) => x.time - y.time);
           series.setMarkers(markers);
         }
 
-        const defaultVisible = iv === '1wk' ? 88 : (iv === '4h' ? 105 : 85);
+        const defaultVisible = iv === '1wk' ? 78 : (iv === '4h' ? 68 : 68);
         resetChartAxes(chart, bars.length, defaultVisible);
         mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible });
+
+        // 可选同步 MACD 副图（仅当点击顶栏 MACD 开关打开时渲染）
+        if (S.mtfShowMacd && (iv === '4h' || iv === '15m')) {
+          const mEl = $(`mtfMacd_${iv}`);
+          const mData = f.macd || [];
+          if (mEl && mData.length) {
+            const mChart = LightweightCharts.createChart(mEl, {
+              width: mEl.clientWidth || 640,
+              height: 78,
+              layout: th.layout,
+              grid: th.grid,
+              rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
+              timeScale: { borderColor: th.timeScale.borderColor, borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5 },
+              handleScroll: false,
+              handleScale: false,
+            });
+            const hSeries = mChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
+            hSeries.setData(mData.map((p) => ({
+              time: p.time,
+              value: p.hist,
+              color: p.hist >= 0 ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)',
+            })));
+            const difS = mChart.addLineSeries({ color: '#3b82f6', lineWidth: 1.2, priceLineVisible: false, lastValueVisible: false });
+            difS.setData(mData.map((p) => ({ time: p.time, value: p.dif })));
+            const deaS = mChart.addLineSeries({ color: '#f59e0b', lineWidth: 1.2, priceLineVisible: false, lastValueVisible: false });
+            deaS.setData(mData.map((p) => ({ time: p.time, value: p.dea })));
+            const syncRange = () => {
+              const lr = chart.timeScale().getVisibleRange();
+              if (lr) {
+                try { mChart.timeScale().setVisibleRange(lr); } catch {}
+              }
+            };
+            chart.timeScale().subscribeVisibleTimeRangeChange(syncRange);
+            syncRange();
+            mtfCharts.push({ chart: mChart, series: null, count: mData.length, visible: defaultVisible });
+          }
+        }
       });
     } catch (e) {
       grid.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} 四级别联图失败：${esc(e.message)}</div>`;
@@ -1837,6 +1948,7 @@
     $('mtfGrid').classList.add('hidden');
     $('mtfPlanBar').classList.add('hidden');
     $('zoomSideSeg')?.classList.add('hidden');
+    $('btnMtfMacd')?.classList.add('hidden');
     $('zoomChartEl').classList.remove('hidden');
     $('zoomPinBar').classList.toggle('hidden', !S.canEdit);
     destroyMtfCharts();
@@ -2424,6 +2536,26 @@
       applyTheme(isDarkTheme() ? 'light' : 'dark');
     });
     applyTheme(isDarkTheme() ? 'dark' : 'light');
+
+    $('btnMtfMacd')?.addEventListener('click', () => {
+      S.mtfShowMacd = !S.mtfShowMacd;
+      $('btnMtfMacd').classList.toggle('on', S.mtfShowMacd);
+      if (S.zoomSymbol && S.zoomInterval === 'mtf') {
+        renderMtfModal(S.zoomSymbol, S.zoomSide);
+      }
+    });
+
+    $('btnAlertToggle')?.addEventListener('click', async () => {
+      playSignalChime('sniper');
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch {}
+      }
+      if (S.activeAlerts.length) {
+        S.activeAlerts.slice(0, 3).forEach((a) => showSignalToast(a, { sound: false, native: false }));
+      } else {
+        toast('🔔 4H/15m 长影线声音提醒已常开（当前 6 大资产暂无新触发信号）');
+      }
+    });
     $('btnCacheClose').addEventListener('click', closeCacheModal);
     $('cacheModal').addEventListener('click', (ev) => {
       if (ev.target === $('cacheModal')) closeCacheModal();
@@ -2645,12 +2777,128 @@
     reader.readAsDataURL(file);
   }
 
+  // ---------- Always-ON 4H/15m Signal Radar & Top-Right Sound Notification ----------
+  let sharedAudioCtx = null;
+
+  function playSignalChime(priority = 'high') {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!sharedAudioCtx) sharedAudioCtx = new AC();
+      if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+      const now = sharedAudioCtx.currentTime;
+      const notes = priority === 'sniper' ? [1046.5, 1318.5, 1568.0] : [880.0, 1174.7];
+      notes.forEach((freq, idx) => {
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.12 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.28);
+        osc.connect(gain);
+        gain.connect(sharedAudioCtx.destination);
+        osc.start(now + idx * 0.12);
+        osc.stop(now + idx * 0.12 + 0.3);
+      });
+    } catch {}
+  }
+
+  function loadSeenSignalIds() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('tj_seen_signals') || '[]');
+      return new Set(Array.isArray(raw) ? raw.slice(-200) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveSeenSignalIds(set) {
+    try {
+      localStorage.setItem('tj_seen_signals', JSON.stringify([...set].slice(-200)));
+    } catch {}
+  }
+
+  function showSignalToast(alert, { sound = true, native = true } = {}) {
+    const stack = $('signalToastStack');
+    if (sound) playSignalChime(alert.priority);
+    if (native && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        const n = new Notification(alert.title, { body: alert.body, tag: alert.id });
+        n.onclick = () => {
+          window.focus();
+          openZoomModal(alert.symbol, 'mtf');
+        };
+      } catch {}
+    }
+    if (!stack) return;
+    if (stack.querySelector(`[data-sigid="${CSS.escape(alert.id)}"]`)) return;
+    const card = document.createElement('div');
+    card.className = `signal-toast ${alert.bias === 'short' ? 'bear' : 'bull'} ${alert.priority === 'sniper' ? 'sniper' : ''}`;
+    card.dataset.sigid = alert.id;
+    card.innerHTML = `
+      <div class="st-head">
+        <span>${esc(alert.title)}</span>
+        <button class="st-close" type="button" title="关闭">✕</button>
+      </div>
+      <div class="st-body">${esc(alert.body)}</div>
+      <div class="st-foot">
+        <span>K 线时间 ${esc(alert.timeCn || '')}</span>
+        <span>点击打开四联图 ↗</span>
+      </div>
+    `;
+    card.querySelector('.st-close').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      card.remove();
+    });
+    card.addEventListener('click', () => {
+      card.remove();
+      openZoomModal(alert.symbol, 'mtf');
+    });
+    stack.prepend(card);
+    // 最多同时展示 2 条，15 秒后自动淡出，不遮挡右侧图面
+    while (stack.children.length > 2) stack.lastElementChild.remove();
+    setTimeout(() => { try { card.remove(); } catch {} }, 15000);
+  }
+
+  async function pollSignalRadar({ initial = false } = {}) {
+    if (!S.alertsEnabled) return;
+    try {
+      const res = await api('GET', `/api/signals/radar?extended=${S.morningExt ? 'true' : 'false'}`);
+      const alerts = res.alerts || [];
+      S.activeAlerts = alerts;
+      const btn = $('btnAlertToggle');
+      if (btn) {
+        btn.textContent = alerts.length ? `🔔 提醒开 (${alerts.length})` : '🔔 提醒开';
+      }
+      const seen = loadSeenSignalIds();
+      const nowSec = Math.floor(Date.now() / 1000);
+      let hasNew = false;
+      alerts.forEach((a) => {
+        if (!seen.has(a.id)) {
+          seen.add(a.id);
+          hasNew = true;
+          // 首次打开页面只弹窗提示最近 6 小时内的新鲜信号，避免一口气刷屏历史信号；60s 轮询发现的新信号一律弹窗+响铃
+          const isFresh = (nowSec - Number(a.time || 0)) <= 6 * 3600;
+          if (!initial || isFresh) {
+            showSignalToast(a, { sound: true, native: true });
+          }
+        }
+      });
+      if (hasNew) saveSeenSignalIds(seen);
+    } catch {}
+  }
+
   function startAutoRefreshLoop() {
     clearInterval(S.autoTimer);
     S.autoTimer = setInterval(() => {
       if (document.hidden) return;
       syncCoachBadgeAndFreshness();
     }, 30000);
+    clearInterval(S.signalTimer);
+    S.signalTimer = setInterval(() => {
+      pollSignalRadar({ initial: false });
+    }, 60000);
   }
 
   async function boot() {
@@ -2686,6 +2934,7 @@
     const initialView = params.get('view') || 'morning';
     switchView(initialView);
     startAutoRefreshLoop();
+    pollSignalRadar({ initial: true });
   }
 
   boot().catch((e) => toast(`初始化失败：${e.message}`));

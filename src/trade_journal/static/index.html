@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=21">
+  <link rel="stylesheet" href="/css/app.css?v=22">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -37,6 +37,7 @@
     <div class="top-utils">
       <span id="authModePill" class="auth-pill hidden" title="当前为公开只读围观模式">👀 只读围观</span>
       <button id="btnAdminAuth" class="btn icon-btn hidden" title="管理员登录 / 退出">🔒 登录</button>
+      <button id="btnAlertToggle" class="btn icon-btn alert-on" title="4H/15m 长影线回收与背离声音提醒（常开；点击授权系统通知并测试声音）">🔔 提醒开</button>
       <button id="btnThemeToggle" class="btn icon-btn" title="切换深色 / 浅色护眼模式">🌙 深色</button>
       <button id="btnOpenCache" class="btn icon-btn" title="本地 SQLite 行情缓存与 CSV 导入">⚙ 数据</button>
     </div>
@@ -399,6 +400,7 @@
             <button data-zside="long">做多</button>
             <button data-zside="short">做空</button>
           </div>
+          <button id="btnMtfMacd" class="btn xs" title="在 4H 与 15M 下方展开/隐藏 MACD 副图">MACD</button>
           <span class="ema-legend-bar" title="均线图例">
             <span style="color:#ef4444">● 20</span>
             <span style="color:#d97706">● 50</span>
@@ -448,9 +450,10 @@
     </div>
   </div>
 
+  <div id="signalToastStack" class="signal-stack" aria-live="assertive"></div>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=21"></script>
+  <script src="/js/app.js?v=22"></script>
 </body>
 </html>

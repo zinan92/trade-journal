@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import os
+import platform
 import shutil
 import sqlite3
 import subprocess
@@ -25,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from trade_journal import db, morning  # noqa: E402
+from trade_journal import db, morning, signals  # noqa: E402
 
 
 def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, object]:
@@ -136,6 +138,39 @@ def push_and_merge(
     raise last_exc or RuntimeError("ssh sync failed")
 
 
+def notify_macos_new_signals() -> int:
+    """扫描 6 大核心资产的新触发 4H/15m 长影线信号，并通过 macOS 原生右上角带声通知提醒（常开）。"""
+    if platform.system() != "Darwin":
+        return 0
+    state_path = db.data_dir() / "notified_signals.json"
+    try:
+        seen = set(json.loads(state_path.read_text(encoding="utf-8"))[-300:]) if state_path.exists() else set()
+    except Exception:
+        seen = set()
+
+    conn = db.connect()
+    db.init_db(conn)
+    fired = 0
+    try:
+        res = signals.scan_core_signals(conn, extended=False)
+        for alert in res.get("alerts") or []:
+            aid = alert.get("id")
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            sound_name = "Hero" if alert.get("priority") == "sniper" else "Glass"
+            title = str(alert.get("title") or "Trade Journal 信号").replace('"', "'")
+            body = str(alert.get("body") or "").replace('"', "'")
+            script = f'display notification "{body}" with title "Trade Journal" subtitle "{title}" sound name "{sound_name}"'
+            subprocess.run(["osascript", "-e", script], check=False)
+            fired += 1
+        if fired:
+            state_path.write_text(json.dumps(sorted(seen)[-300:], ensure_ascii=False, indent=2), encoding="utf-8")
+    finally:
+        conn.close()
+    return fired
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync public OHLCV candles from local Mac to cloud Trade Journal.")
     parser.add_argument("--target", default=os.environ.get("SYNC_SSH_TARGET", ""), help="SSH target, e.g. ubuntu@1.2.3.4")
@@ -166,6 +201,9 @@ def main() -> int:
         print(f"[2/3] Exported public-only SQLite ({c_cnt} candles, {m_cnt} series, {tmp_db.stat().st_size // 1024} KB)", flush=True)
         out = push_and_merge(tmp_db, args.target, args.key, args.remote_db, args.remote_user)
         print(f"[3/3] Remote hot-merge done in {time.time() - t0:.1f}s: {out}", flush=True)
+    fired = notify_macos_new_signals()
+    if fired:
+        print(f"[4/4] Fired {fired} macOS sound alert(s)", flush=True)
     return 0
 
 

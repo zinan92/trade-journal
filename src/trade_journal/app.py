@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, db, events, market, morning, mtf, radar
+from . import ai, auth, db, events, market, morning, mtf, radar, signals
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -236,6 +236,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         """四级别联图分析（1W 大区间 + 4H 中级区间 + 15M/5M 结构形态 + Entry/SL/TP 透明计划）。"""
         return mtf.build_mtf_analysis(conn, symbol, extended=extended, side=side)
+
+    @app.get("/api/signals/radar")
+    def api_signals_radar(extended: bool = False) -> dict[str, Any]:
+        """实时扫描 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）的 4H/15m 长影线回收与动量衰减信号。"""
+        return signals.scan_core_signals(conn, extended=extended)
 
     @app.post("/api/command")
     def api_command(req: CommandReq, request: Request) -> dict[str, Any]:

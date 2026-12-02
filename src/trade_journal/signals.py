@@ -1,0 +1,467 @@
+"""交易信号雷达引擎（6 大核心资产：NDX / SPX / GOLD / SILVER / WTI / BTC）：
+核心方法论（周线 Background × 4H 局部箱体定方向 × 15m 同向长影线精准扳机 × 抛物线斜率/MACD 背离）：
+1. 周线 (1wk) = 静态背景（计算当前位置 % 及距大区间底/顶剩余空间 %）
+2. 4H 局部箱体（默认对齐可见窗口 68 根 K 线）= 主战场 Range；
+   在箱体上沿/双顶出现「非对称长上影线回收」→ 锁定偏空方向；下沿/双底出现「非对称长下影线回收」→ 锁定偏多方向；
+   严格过滤上下影对称的无意义十字星。
+3. 15m 同向回抽长影线 = 精准入场扳机（Sniper Entry）。
+4. 动量衰减辅助：抛物线斜率减速（Slope Deceleration）+ MACD 顶/底背离。
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from . import market
+
+CORE_SIGNAL_SYMBOLS = ("NDX", "SPX", "GOLD", "SILVER", "WTI", "BTC")
+VISIBLE_RANGE_BARS = 68  # 与主屏 4H/15m 默认可视 K 线数完全对齐（所见即所算）
+CN_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def _ema_series(values: list[float], period: int) -> list[float]:
+    if len(values) < period or period <= 0:
+        return []
+    k = 2.0 / (period + 1)
+    ema = sum(values[:period]) / period
+    out = [ema]
+    for v in values[period:]:
+        ema = v * k + ema * (1.0 - k)
+        out.append(ema)
+    return out
+
+
+def compute_macd(bars: list[dict[str, Any]], fast: int = 12, slow: int = 26, sig: int = 9) -> list[dict[str, Any]]:
+    """计算标准 MACD (12, 26, 9)，返回与 K 线时间戳对齐的序列。"""
+    if len(bars) < slow + sig:
+        return []
+    closes = [float(b["close"]) for b in bars]
+    ef = _ema_series(closes, fast)
+    es = _ema_series(closes, slow)
+    # 对齐尾部：ef 长度 len-fast+1，es 长度 len-slow+1
+    offset = slow - fast
+    dif_vals = [ef[i + offset] - es[i] for i in range(len(es))]
+    dea_vals = _ema_series(dif_vals, sig)
+    if not dea_vals:
+        return []
+    dea_offset = sig - 1
+    out: list[dict[str, Any]] = []
+    start_bar_idx = (slow - 1) + dea_offset
+    for i, dea in enumerate(dea_vals):
+        dif = dif_vals[i + dea_offset]
+        hist = dif - dea
+        out.append({
+            "time": int(bars[start_bar_idx + i]["time"]),
+            "dif": round(dif, 4),
+            "dea": round(dea, 4),
+            "hist": round(hist, 4),
+        })
+    return out
+
+
+def _calc_atr(bars: list[dict[str, Any]], period: int = 14) -> float:
+    if len(bars) < 2:
+        return 0.0
+    start = max(1, len(bars) - period)
+    trs = []
+    for i in range(start, len(bars)):
+        h, l, pc = float(bars[i]["high"]), float(bars[i]["low"]), float(bars[i - 1]["close"])
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    return sum(trs) / len(trs) if trs else 0.0
+
+
+def _round_px(v: float) -> float:
+    av = abs(v)
+    if av >= 10:
+        return round(v, 2)
+    if av >= 1:
+        return round(v, 3)
+    return round(v, 4)
+
+
+def compute_visible_range(bars: list[dict[str, Any]], window_bars: int = VISIBLE_RANGE_BARS) -> dict[str, Any]:
+    """按默认可见窗口计算所见即所算的局部区间高低点与位置百分比。"""
+    if not bars:
+        return {"low": None, "high": None, "posPct": None, "distLowPct": None, "distHighPct": None, "windowBars": 0}
+    win = bars[-window_bars:] if len(bars) > window_bars else bars
+    lo_bar = min(win, key=lambda b: float(b["low"]))
+    hi_bar = max(win, key=lambda b: float(b["high"]))
+    lo = float(lo_bar["low"])
+    hi = float(hi_bar["high"])
+    px = float(win[-1]["close"])
+    span = max(hi - lo, 1e-9)
+    pos = max(0.0, min(100.0, round((px - lo) / span * 100.0, 1)))
+    dist_lo = round((px - lo) / px * 100.0, 1) if px > 0 else 0.0
+    dist_hi = round((hi - px) / px * 100.0, 1) if px > 0 else 0.0
+    return {
+        "low": _round_px(lo),
+        "high": _round_px(hi),
+        "lowTime": int(lo_bar["time"]),
+        "highTime": int(hi_bar["time"]),
+        "posPct": pos,
+        "distLowPct": dist_lo,
+        "distHighPct": dist_hi,
+        "windowBars": len(win),
+    }
+
+
+def detect_wick_rejections(
+    bars: list[dict[str, Any]],
+    *,
+    window_bars: int = VISIBLE_RANGE_BARS,
+    recent_scan: int = 8,
+    min_pos_for_short: float = 68.0,
+    max_pos_for_long: float = 32.0,
+    bias_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    """识别区间边缘或双顶/双底位置的有效「非对称长影线回收」。
+
+    严格过滤对称十字星（要求主影线 >= 1.8x 对侧影线，且 >= 1.4x 实体、>= 42% 整根波幅）。
+    """
+    if len(bars) < 16:
+        return []
+    win = bars[-window_bars:] if len(bars) > window_bars else bars
+    rng = compute_visible_range(win, window_bars=len(win))
+    lo, hi = float(rng["low"]), float(rng["high"])
+    span = max(hi - lo, 1e-9)
+    atr = _calc_atr(win, 14)
+
+    # 先找窗口内前段的主要摆动高点与低点（含局部次高/次低，支持低位小箱体内的双顶/双底识别）
+    prior = win[:-recent_scan] if len(win) > recent_scan + 4 else win[:-2]
+    prior_pivots = _local_extrema(prior, left=2, right=2)
+    prior_highs = [p["price"] for p in prior_pivots if p["kind"] == "H"]
+    prior_lows = [p["price"] for p in prior_pivots if p["kind"] == "L"]
+    if prior:
+        prior_highs.append(max(float(b["high"]) for b in prior))
+        prior_lows.append(min(float(b["low"]) for b in prior))
+    # 同时计算近 36 根活跃小箱体范围（避免被更早的大跌/大涨稀释小箱体高低位）
+    local_win = win[-36:] if len(win) > 36 else win
+    loc_lo = min(float(b["low"]) for b in local_win)
+    loc_hi = max(float(b["high"]) for b in local_win)
+    loc_span = max(loc_hi - loc_lo, 1e-9)
+
+    found: list[dict[str, Any]] = []
+    scan_start = max(1, len(win) - recent_scan)
+    for idx in range(scan_start, len(win)):
+        b = win[idx]
+        o, h, l, c = float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"])
+        total = h - l
+        if total < max(atr * 0.75, c * 0.0022):
+            continue
+        body = abs(c - o)
+        upper = h - max(o, c)
+        lower = min(o, c) - l
+        eff_body = max(body, total * 0.08)
+
+        # 1) 长上影线回收（看空：必须位于箱体上半区，避免低位小反弹误判为双顶）
+        if bias_filter in (None, "short"):
+            hi_pos = max((h - lo) / span * 100.0, (h - loc_lo) / loc_span * 100.0)
+            near_double_top = hi_pos >= 55.0 and any(ph > 0 and abs(h - ph) / ph <= 0.012 for ph in prior_highs)
+            is_upper_wick = (
+                upper >= eff_body * 1.35
+                and upper >= total * 0.42
+                and upper >= max(lower, total * 0.05) * 1.8  # 严格踢掉上下对称十字星
+                and c <= h - upper * 0.65
+            )
+            if is_upper_wick and (hi_pos >= min_pos_for_short or near_double_top):
+                tag = "双顶长上影回收" if near_double_top else "区间上沿长上影回收"
+                dt_cn = datetime.fromtimestamp(int(b["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+                found.append({
+                    "kind": "upper_wick_reject",
+                    "bias": "short",
+                    "time": int(b["time"]),
+                    "timeCn": dt_cn,
+                    "high": _round_px(h),
+                    "low": _round_px(l),
+                    "close": _round_px(c),
+                    "wickRatio": round(upper / total * 100.0, 0),
+                    "rangePos": round(hi_pos, 1),
+                    "doubleTest": near_double_top,
+                    "label": tag,
+                })
+
+        # 2) 长下影线回收（看多：必须位于箱体下半区，避免高位浅回踩误判为双底）
+        if bias_filter in (None, "long"):
+            lo_pos = min((l - lo) / span * 100.0, (l - loc_lo) / loc_span * 100.0)
+            near_double_bottom = lo_pos <= 45.0 and any(pl > 0 and abs(l - pl) / pl <= 0.012 for pl in prior_lows)
+            is_lower_wick = (
+                lower >= eff_body * 1.35
+                and lower >= total * 0.42
+                and lower >= max(upper, total * 0.05) * 1.8  # 严格踢掉对称十字星
+                and c >= l + lower * 0.65
+            )
+            if is_lower_wick and (lo_pos <= max_pos_for_long or near_double_bottom):
+                tag = "双底长下影回收" if near_double_bottom else "区间下沿长下影回收"
+                dt_cn = datetime.fromtimestamp(int(b["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+                found.append({
+                    "kind": "lower_wick_reject",
+                    "bias": "long",
+                    "time": int(b["time"]),
+                    "timeCn": dt_cn,
+                    "high": _round_px(h),
+                    "low": _round_px(l),
+                    "close": _round_px(c),
+                    "wickRatio": round(lower / total * 100.0, 0),
+                    "rangePos": round(lo_pos, 1),
+                    "doubleTest": near_double_bottom,
+                    "label": tag,
+                })
+
+    return found
+
+
+def _local_extrema(bars: list[dict[str, Any]], left: int = 3, right: int = 2) -> list[dict[str, Any]]:
+    n = len(bars)
+    if n < left + right + 3:
+        return []
+    raw: list[dict[str, Any]] = []
+    for i in range(left, n - right):
+        hi, lo = float(bars[i]["high"]), float(bars[i]["low"])
+        if all(hi >= float(bars[j]["high"]) for j in range(i - left, i + right + 1) if j != i):
+            raw.append({"idx": i, "time": int(bars[i]["time"]), "price": hi, "kind": "H"})
+        elif all(lo <= float(bars[j]["low"]) for j in range(i - left, i + right + 1) if j != i):
+            raw.append({"idx": i, "time": int(bars[i]["time"]), "price": lo, "kind": "L"})
+    out: list[dict[str, Any]] = []
+    for p in raw:
+        if not out:
+            out.append(p)
+        elif out[-1]["kind"] == p["kind"]:
+            if (p["kind"] == "H" and p["price"] >= out[-1]["price"]) or (p["kind"] == "L" and p["price"] <= out[-1]["price"]):
+                out[-1] = p
+        else:
+            out.append(p)
+    return out
+
+
+def detect_momentum_fade(bars: list[dict[str, Any]], *, window_bars: int = VISIBLE_RANGE_BARS) -> dict[str, Any] | None:
+    """检测「抛物线斜率减速（球体运动衰减）」与「MACD 顶/底背离」。无清晰信号则返回 None。"""
+    if len(bars) < 40:
+        return None
+    win = bars[-window_bars:] if len(bars) > window_bars else bars
+    rng = compute_visible_range(win, window_bars=len(win))
+    pos = float(rng["posPct"] or 50.0)
+    pivots = _local_extrema(win, left=3, right=2)
+
+    # 1) 抛物线斜率衰减（比较最近两段同向推进的单位 K 线斜率）
+    slope_sig: dict[str, Any] | None = None
+    if len(pivots) >= 4:
+        # 上涨减速顶：L1 -> H1 -> L2 -> H2 (H2 >= H1*0.996 且 slope2 <= slope1 * 0.58)
+        highs = [p for p in pivots if p["kind"] == "H"]
+        lows = [p for p in pivots if p["kind"] == "L"]
+        if len(highs) >= 2 and len(lows) >= 2 and pos >= 62.0:
+            h1, h2 = highs[-2], highs[-1]
+            # 找 h1 前一个 L 和 h2 前一个 L
+            l_before_h1 = next((p for p in reversed(pivots) if p["kind"] == "L" and p["idx"] < h1["idx"]), None)
+            l_before_h2 = next((p for p in reversed(pivots) if p["kind"] == "L" and h1["idx"] < p["idx"] < h2["idx"]), None)
+            if l_before_h1 and l_before_h2 and (len(win) - 1 - h2["idx"] <= 14):
+                s1 = ((h1["price"] - l_before_h1["price"]) / max(l_before_h1["price"], 1e-9) * 100.0) / max(h1["idx"] - l_before_h1["idx"], 1)
+                s2 = ((h2["price"] - l_before_h2["price"]) / max(l_before_h2["price"], 1e-9) * 100.0) / max(h2["idx"] - l_before_h2["idx"], 1)
+                if h2["price"] >= h1["price"] * 0.996 and s1 > 0.12 and s2 > 0 and s2 <= s1 * 0.6:
+                    slope_sig = {
+                        "type": "slope_top_fade",
+                        "bias": "short",
+                        "time": h2["time"],
+                        "price": _round_px(h2["price"]),
+                        "label": "↘ 抛物线减速顶",
+                        "detail": f"上涨斜率衰减 {s1:.2f}%/bar → {s2:.2f}%/bar（新高动能衰竭）",
+                    }
+        if not slope_sig and len(lows) >= 2 and len(highs) >= 2 and pos <= 38.0:
+            l1, l2 = lows[-2], lows[-1]
+            h_before_l1 = next((p for p in reversed(pivots) if p["kind"] == "H" and p["idx"] < l1["idx"]), None)
+            h_before_l2 = next((p for p in reversed(pivots) if p["kind"] == "H" and l1["idx"] < p["idx"] < l2["idx"]), None)
+            if h_before_l1 and h_before_l2 and (len(win) - 1 - l2["idx"] <= 14):
+                s1 = ((h_before_l1["price"] - l1["price"]) / max(h_before_l1["price"], 1e-9) * 100.0) / max(l1["idx"] - h_before_l1["idx"], 1)
+                s2 = ((h_before_l2["price"] - l2["price"]) / max(h_before_l2["price"], 1e-9) * 100.0) / max(l2["idx"] - h_before_l2["idx"], 1)
+                if l2["price"] <= l1["price"] * 1.004 and s1 > 0.12 and s2 > 0 and s2 <= s1 * 0.6:
+                    slope_sig = {
+                        "type": "slope_bottom_curve",
+                        "bias": "long",
+                        "time": l2["time"],
+                        "price": _round_px(l2["price"]),
+                        "label": "⤴ 弧形减速底",
+                        "detail": f"下跌斜率衰减 {s1:.2f}%/bar → {s2:.2f}%/bar（抛压衰竭）",
+                    }
+
+    # 2) MACD 顶/底背离
+    macd_sig: dict[str, Any] | None = None
+    macd_pts = compute_macd(bars)
+    if macd_pts and len(pivots) >= 3:
+        m_by_t = {p["time"]: p["dif"] for p in macd_pts}
+        highs = [p for p in pivots if p["kind"] == "H" and p["time"] in m_by_t]
+        lows = [p for p in pivots if p["kind"] == "L" and p["time"] in m_by_t]
+        if len(highs) >= 2 and pos >= 62.0:
+            h1, h2 = highs[-2], highs[-1]
+            if (len(win) - 1 - h2["idx"] <= 14) and h2["price"] >= h1["price"] * 0.996:
+                d1, d2 = m_by_t[h1["time"]], m_by_t[h2["time"]]
+                if d1 > 0 and d2 < d1 * 0.82:
+                    macd_sig = {
+                        "type": "macd_bear_div",
+                        "bias": "short",
+                        "time": h2["time"],
+                        "price": _round_px(h2["price"]),
+                        "label": "↘ MACD 顶背离",
+                        "detail": f"价格前高 {_round_px(h1['price'])} → {_round_px(h2['price'])}，MACD DIF {d1:.2f} → {d2:.2f} 走弱",
+                    }
+        if not macd_sig and len(lows) >= 2 and pos <= 38.0:
+            l1, l2 = lows[-2], lows[-1]
+            if (len(win) - 1 - l2["idx"] <= 14) and l2["price"] <= l1["price"] * 1.004:
+                d1, d2 = m_by_t[l1["time"]], m_by_t[l2["time"]]
+                if d1 < 0 and d2 > d1 * 0.82:
+                    macd_sig = {
+                        "type": "macd_bull_div",
+                        "bias": "long",
+                        "time": l2["time"],
+                        "price": _round_px(l2["price"]),
+                        "label": "⤴ MACD 底背离",
+                        "detail": f"价格前低 {_round_px(l1['price'])} → {_round_px(l2['price'])}，MACD DIF {d1:.2f} → {d2:.2f} 抬升",
+                    }
+
+    if slope_sig and macd_sig and slope_sig["bias"] == macd_sig["bias"]:
+        return {
+            "type": "double_fade",
+            "bias": slope_sig["bias"],
+            "time": slope_sig["time"],
+            "price": slope_sig["price"],
+            "label": "↘ 减速顶+MACD背离" if slope_sig["bias"] == "short" else "⤴ 弧形底+MACD背离",
+            "detail": f"{slope_sig['detail']}；{macd_sig['detail']}",
+        }
+    return slope_sig or macd_sig
+
+
+def analyze_symbol_signals(
+    conn: sqlite3.Connection,
+    symbol: str,
+    *,
+    extended: bool = False,
+) -> dict[str, Any]:
+    """对单个标的做完整的 周线背景 + 4H 长影线定调/减速背离 + 15m 同向扳机扫描。"""
+    sym, _, label = market.normalize_symbol(symbol)
+    try:
+        d_1w = market.get_candles(conn, sym, "1wk", force=False, allow_network=False, extended=extended)
+        bars_1w = d_1w.get("candles") or []
+    except market.MarketError:
+        bars_1w = []
+    try:
+        d_4h = market.get_candles(conn, sym, "4h", force=False, allow_network=False, extended=extended)
+        bars_4h = d_4h.get("candles") or []
+    except market.MarketError:
+        bars_4h = []
+    try:
+        d_15m = market.get_candles(conn, sym, "15m", force=False, allow_network=False, extended=extended)
+        bars_15m = d_15m.get("candles") or []
+    except market.MarketError:
+        bars_15m = []
+
+    wk_bg = compute_visible_range(bars_1w, window_bars=78)
+    r4h = compute_visible_range(bars_4h, window_bars=VISIBLE_RANGE_BARS)
+    r15m = compute_visible_range(bars_15m, window_bars=VISIBLE_RANGE_BARS)
+
+    wicks_4h = detect_wick_rejections(bars_4h, window_bars=VISIBLE_RANGE_BARS, recent_scan=12)
+    fade_4h = detect_momentum_fade(bars_4h, window_bars=VISIBLE_RANGE_BARS)
+    fade_15m = detect_momentum_fade(bars_15m, window_bars=VISIBLE_RANGE_BARS)
+
+    # 由 4H 最新有效长影线或减速背离定调方向
+    active_4h_wick = wicks_4h[-1] if wicks_4h else None
+    bias_4h = active_4h_wick["bias"] if active_4h_wick else (fade_4h["bias"] if fade_4h else None)
+
+    # 15m 扳机：如果有 4H 方向则严格只扫描同向 15m 长影线；否则扫描 15m 极值双顶/双底长影线
+    wicks_15m = detect_wick_rejections(
+        bars_15m,
+        window_bars=VISIBLE_RANGE_BARS,
+        recent_scan=6,
+        min_pos_for_short=72.0,
+        max_pos_for_long=28.0,
+        bias_filter=bias_4h,
+    )
+    active_15m_wick = wicks_15m[-1] if wicks_15m else None
+
+    alerts: list[dict[str, Any]] = []
+    if active_4h_wick:
+        dir_txt = "偏空定调" if active_4h_wick["bias"] == "short" else "偏多定调"
+        alerts.append({
+            "id": f"{sym}:4h:{active_4h_wick['kind']}:{active_4h_wick['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "4h",
+            "priority": "high",
+            "bias": active_4h_wick["bias"],
+            "time": active_4h_wick["time"],
+            "timeCn": active_4h_wick["timeCn"],
+            "title": f"{sym} · 4H {active_4h_wick['label']}（{dir_txt}）",
+            "body": (
+                f"4H 局部区间 {r4h['low']}–{r4h['high']}（当前 {r4h['posPct']}%），"
+                f"于 {active_4h_wick['timeCn']} 出现长影线（占 {int(active_4h_wick['wickRatio'])}%），"
+                f"后续以{'做空' if active_4h_wick['bias']=='short' else '做多'}为主，等 15m 回抽扳机。"
+            ),
+            "badge": f"{'↘' if active_4h_wick['bias']=='short' else '⤴'} 4H长{'上' if active_4h_wick['bias']=='short' else '下'}影",
+        })
+
+    if active_15m_wick:
+        aligned = bias_4h == active_15m_wick["bias"]
+        dir_txt = "精准做空点位" if active_15m_wick["bias"] == "short" else "精准做多点位"
+        alerts.append({
+            "id": f"{sym}:15m:{active_15m_wick['kind']}:{active_15m_wick['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "15m",
+            "priority": "sniper" if aligned else "medium",
+            "bias": active_15m_wick["bias"],
+            "time": active_15m_wick["time"],
+            "timeCn": active_15m_wick["timeCn"],
+            "title": f"{'🎯 ' if aligned else '🔔 '}{sym} · 15m {active_15m_wick['label']}（{dir_txt}）",
+            "body": (
+                f"{'与 4H 定调同向共振！' if aligned else ''}15m 于 {active_15m_wick['timeCn']} "
+                f"在 {active_15m_wick['high'] if active_15m_wick['bias']=='short' else active_15m_wick['low']} 打出长影线回收，"
+                f"现价 {active_15m_wick['close']}，止损可紧贴针尖设置。"
+            ),
+            "badge": f"🎯 15m{'空' if active_15m_wick['bias']=='short' else '多'}扳机" if aligned else f"15m长{'上' if active_15m_wick['bias']=='short' else '下'}影",
+        })
+
+    # 卡片精简角标（最多显示 1-2 个，平时无信号为 []）
+    badges: list[dict[str, str]] = []
+    if active_15m_wick and bias_4h == active_15m_wick["bias"]:
+        badges.append({"text": f"🎯 15m{'空' if bias_4h=='short' else '多'}扳机", "tone": "bear" if bias_4h == "short" else "bull"})
+    if active_4h_wick:
+        badges.append({"text": f"{'↘' if active_4h_wick['bias']=='short' else '⤴'} 4H长{'上' if active_4h_wick['bias']=='short' else '下'}影", "tone": "bear" if active_4h_wick["bias"] == "short" else "bull"})
+    if fade_4h:
+        badges.append({"text": fade_4h["label"], "tone": "bear" if fade_4h["bias"] == "short" else "bull"})
+
+    return {
+        "symbol": sym,
+        "label": label,
+        "wkBg": wk_bg,
+        "range4h": r4h,
+        "range15m": r15m,
+        "bias4h": bias_4h,
+        "wicks4h": wicks_4h,
+        "wicks15m": wicks_15m,
+        "fade4h": fade_4h,
+        "fade15m": fade_15m,
+        "badges": badges[:2],
+        "alerts": alerts,
+    }
+
+
+def scan_core_signals(
+    conn: sqlite3.Connection,
+    *,
+    symbols: tuple[str, ...] = CORE_SIGNAL_SYMBOLS,
+    extended: bool = False,
+) -> dict[str, Any]:
+    """扫描 6 大核心资产，返回最新 4H/15m 弹窗告警列表与各标的背景/信号摘要。"""
+    all_alerts: list[dict[str, Any]] = []
+    per_symbol: dict[str, Any] = {}
+    for sym in symbols:
+        info = analyze_symbol_signals(conn, sym, extended=extended)
+        per_symbol[info["symbol"]] = info
+        all_alerts.extend(info["alerts"])
+    # 按最新 K 线时间倒序，15m 同向狙击排最前
+    all_alerts.sort(key=lambda a: (1 if a["priority"] == "sniper" else 0, a["time"]), reverse=True)
+    return {
+        "ok": True,
+        "symbols": list(symbols),
+        "alerts": all_alerts,
+        "bySymbol": per_symbol,
+    }

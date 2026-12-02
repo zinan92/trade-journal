@@ -754,6 +754,45 @@ def test_mtf_pattern_detector_and_endpoint(tmp_path: Path, monkeypatch) -> None:
     assert plan["entryReason"] and plan["slReason"] and plan["tpReason"]
 
 
+def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, monkeypatch) -> None:
+    from trade_journal import db, market, signals
+    from trade_journal.app import create_app
+
+    # 1. 构造 4H 箱体（3450–3700），末尾出现一根对称十字星（应被过滤）+ 一根标准长上影回收（应命中）
+    bars = []
+    for i in range(30):
+        px = 3460 + (i % 10) * 24.0
+        bars.append({"time": 1700000000 + i * 14400, "open": px - 5, "high": px + 10, "low": px - 12, "close": px + 4, "volume": 1000})
+    # 对称十字星（上下影等长，无方向意义）
+    bars.append({"time": 1700000000 + 30 * 14400, "open": 3680.0, "high": 3715.0, "low": 3645.0, "close": 3682.0, "volume": 1000})
+    wicks_doji = signals.detect_wick_rejections(bars, window_bars=40, recent_scan=1)
+    assert wicks_doji == []
+
+    # 非对称长上影线回收（上影 48 点，实体 4 点，下影 4 点，收盘回落箱体内）
+    bars.append({"time": 1700000000 + 31 * 14400, "open": 3668.0, "high": 3716.0, "low": 3660.0, "close": 3664.0, "volume": 1000})
+    wicks_hit = signals.detect_wick_rejections(bars, window_bars=40, recent_scan=1)
+    assert len(wicks_hit) == 1
+    assert wicks_hit[0]["kind"] == "upper_wick_reject"
+    assert wicks_hit[0]["bias"] == "short"
+
+    # 2. 测试 /api/signals/radar 端点
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
+    monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")
+    app = create_app(db_path=tmp_path / "journal.db")
+    conn = db.connect(tmp_path / "journal.db")
+    db.init_db(conn)
+    market.save_candles(conn, "GOLD", "4h", bars, yahoo_sym="GC=F", exchange="CMX")
+    conn.close()
+
+    client = TestClient(app)
+    r = client.get("/api/signals/radar?extended=false")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert any(a["symbol"] == "GOLD" and a["level"] == "4h" and a["bias"] == "short" for a in body["alerts"])
+
+
+
 
 
 
