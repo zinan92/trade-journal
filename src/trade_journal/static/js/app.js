@@ -85,6 +85,9 @@
     mtfShowMacd: false,
     alertsEnabled: true,
     activeAlerts: [],
+    lastSyncedAt: null,
+    lastDeskRefreshAt: 0,
+    lastScanMeta: null,
     signalTimer: null,
     autoRefresh: localStorage.getItem('tj_auto_refresh') !== '0',
     autoTimer: null,
@@ -1515,6 +1518,7 @@
         renderMorningSections(S.morningChartsCache[morningCacheKey()]);
       }
       S.morningLoaded = true;
+      S.lastDeskRefreshAt = Date.now();
     } finally {
       const mf = $('morningFreshness');
       if (mf) mf.classList.remove('loading');
@@ -2833,13 +2837,41 @@
     }
   }
 
+  function renderSignalRailStatus(res, newCount = 0) {
+    const box = $('signalRailStatus');
+    if (!box || !res) return;
+    const age = res.syncAgeMinutes;
+    const stale = typeof age === 'number' && age > 15;
+    box.classList.toggle('stale', stale);
+    const stateTxt = stale ? `同步延迟 ${age} 分钟` : '自动监控运行中';
+    const ageTxt = typeof age === 'number' ? (age < 1 ? '刚刚同步' : `${age} 分钟前同步`) : '已同步';
+    const bar15 = res.latest15mBarCn || '--';
+    const scanTime = res.scannedAtCn || '--';
+    const verdictCls = newCount > 0 ? 'sr-st-verdict hit' : 'sr-st-verdict';
+    const verdictTxt = newCount > 0
+      ? `本次扫描命中 ${newCount} 条新信号（已置顶高亮）`
+      : '本次扫描完成 · 暂无新触发（每 5m 同步 K 线 / 60s 复核）';
+    const checks = Array.isArray(res.checks) && res.checks.length
+      ? res.checks
+      : ['4H/15m 长上影(空)', '4H/15m 长下影(多)', '抛物线顶/弧形底', 'MACD 顶底背离'];
+    box.innerHTML = `
+      <div class="sr-st-top">
+        <span class="sr-st-state"><span class="sr-live-dot"></span>${esc(stateTxt)}</span>
+        <span class="sr-st-time">扫描 ${esc(scanTime)}</span>
+      </div>
+      <div class="sr-st-meta">${esc(ageTxt)} · 15m 最新 ${esc(bar15)}</div>
+      <div class="${verdictCls}">${esc(verdictTxt)}</div>
+      <div class="sr-st-checks">${checks.map((c) => `<span class="sr-chk">✓ ${esc(c)}</span>`).join('')}</div>
+    `;
+  }
+
   function renderSignalRail(alerts, newIdSet = new Set()) {
     const list = $('signalRailList');
     const cnt = $('signalRailCount');
     if (cnt) cnt.textContent = String(alerts.length);
     if (!list) return;
     if (!alerts.length) {
-      list.innerHTML = '<div class="sr-empty">当前 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）暂无新触发的 4H/15m 长影线或背离信号，每 60 秒自动扫描。</div>';
+      list.innerHTML = '<div class="sr-empty">当前 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）暂无触发信号，每 5 分钟同步 K 线、每 60 秒自动复核。</div>';
       return;
     }
     // 严格按时间倒序展示（最新在最上面）
@@ -2863,12 +2895,40 @@
     });
   }
 
+  let _silentRefreshing = false;
+  async function silentRefreshMorningDesk() {
+    if (_silentRefreshing || !S.morningLoaded) return;
+    _silentRefreshing = true;
+    try {
+      const [sumRes, chartRes] = await Promise.all([
+        api('GET', '/api/morning/summary?force=false').catch(() => null),
+        api('GET', `/api/morning/charts?interval=${encodeURIComponent(S.morningInterval)}&extended=${S.morningExt ? 'true' : 'false'}&force=false`).catch(() => null),
+      ]);
+      if (sumRes) {
+        S.morningSummary = sumRes;
+        if (sumRes.plan) S.todayPlan = sumRes.plan;
+        if (sumRes.streak) S.planStreak = sumRes.streak;
+        syncPlanNavDot();
+        renderThermometer();
+        syncCoachBadgeAndFreshness();
+      }
+      if (chartRes) {
+        S.morningChartsCache[morningCacheKey(S.morningInterval)] = chartRes;
+        renderMorningSections(chartRes);
+      }
+      S.lastDeskRefreshAt = Date.now();
+    } finally {
+      _silentRefreshing = false;
+    }
+  }
+
   async function pollSignalRadar({ initial = false } = {}) {
     if (!S.alertsEnabled) return;
     try {
       const res = await api('GET', `/api/signals/radar?extended=${S.morningExt ? 'true' : 'false'}`);
       const alerts = res.alerts || [];
       S.activeAlerts = alerts;
+      S.lastScanMeta = res;
       const btn = $('btnAlertToggle');
       if (btn) {
         btn.textContent = alerts.length ? `🔔 提醒开 (${alerts.length})` : '🔔 提醒开';
@@ -2883,6 +2943,7 @@
           if (!topNew) topNew = a;
         }
       });
+      renderSignalRailStatus(res, initial ? 0 : newIds.size);
       renderSignalRail(alerts, newIds);
       if (newIds.size) {
         saveSeenSignalIds(seen);
@@ -2892,6 +2953,13 @@
           playSignalChime(freshNew.some((a) => a.priority === 'sniper') ? 'sniper' : 'high');
           freshNew.slice(0, 2).forEach((a) => fireNativeNotification(a));
         }
+      }
+      // 当检测到云端收到了新一轮 5 分钟行情同步，或距上次刷新超过 5 分钟，自动无感刷新全盘 K 线与 Last updated
+      const syncChanged = Boolean(res.latestSyncAt && S.lastSyncedAt && res.latestSyncAt !== S.lastSyncedAt);
+      if (res.latestSyncAt) S.lastSyncedAt = res.latestSyncAt;
+      const overdue = S.morningLoaded && (Date.now() - S.lastDeskRefreshAt) >= 5 * 60 * 1000;
+      if (!initial && S.autoRefresh && !document.hidden && (syncChanged || overdue)) {
+        silentRefreshMorningDesk();
       }
     } catch {}
   }
@@ -2906,6 +2974,14 @@
     S.signalTimer = setInterval(() => {
       pollSignalRadar({ initial: false });
     }, 60000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        pollSignalRadar({ initial: false });
+        if (S.autoRefresh && S.morningLoaded && (Date.now() - S.lastDeskRefreshAt) >= 3 * 60 * 1000) {
+          silentRefreshMorningDesk();
+        }
+      }
+    });
   }
 
   async function boot() {

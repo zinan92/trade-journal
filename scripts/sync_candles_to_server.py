@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
 import json
 import os
@@ -21,13 +22,46 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from trade_journal import db, morning, signals  # noqa: E402
+from trade_journal import db, market, morning, signals  # noqa: E402
+
+
+def refresh_local_core(intervals: list[str], force: bool = True) -> dict[str, object]:
+    """极速刷新 6 大核心监控资产（NDX/SPX/GOLD/SILVER/WTI/BTC）的 5m/15m/4h K 线（约 3–5 秒）。"""
+    symbols = list(signals.CORE_SIGNAL_SYMBOLS)
+    tasks = [(sym, iv) for sym in symbols for iv in intervals]
+    ok = 0
+    failed = 0
+
+    def _fetch_one(sym: str, iv: str) -> bool:
+        c = db.connect()
+        try:
+            market.get_candles(c, sym, iv, force=force, allow_network=True, extended=False)
+            return True
+        except Exception:
+            return False
+        finally:
+            c.close()
+
+    # 初始化一次 DB 结构
+    init_conn = db.connect()
+    db.init_db(init_conn)
+    init_conn.close()
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = [ex.submit(_fetch_one, sym, iv) for sym, iv in tasks]
+        for fut in as_completed(futs):
+            if fut.result():
+                ok += 1
+            else:
+                failed += 1
+    return {"mode": "core-only", "symbols": symbols, "intervals": intervals, "ok": ok, "failed": failed}
 
 
 def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, object]:
@@ -48,22 +82,44 @@ def refresh_local_market(intervals: list[str], force: bool = True) -> dict[str, 
         conn.close()
 
 
-def export_public_candles(src_db: Path, dst_db: Path, recent_days: int = 30) -> tuple[int, int]:
+def export_public_candles(
+    src_db: Path,
+    dst_db: Path,
+    recent_days: int = 30,
+    symbols_filter: list[str] | None = None,
+) -> tuple[int, int]:
     """仅导出 candles（默认最近 N 天增量，0=全量）与 cache_meta 两张公开行情表。"""
     src = sqlite3.connect(str(src_db), timeout=30.0)
     dst = sqlite3.connect(str(dst_db))
     try:
         counts: dict[str, int] = {}
         cutoff = int(time.time()) - recent_days * 86400 if recent_days > 0 else 0
+        sym_tuple = tuple(symbols_filter) if symbols_filter else None
         for tbl in ("candles", "cache_meta"):
             row = src.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone()
             if not row:
                 raise RuntimeError(f"源数据库缺少表: {tbl}")
             dst.execute(row[0])
-            if tbl == "candles" and cutoff > 0:
-                rows = src.execute("SELECT * FROM candles WHERE ts >= ?", (cutoff,)).fetchall()
+            if tbl == "candles":
+                if sym_tuple and cutoff > 0:
+                    ph_s = ",".join("?" * len(sym_tuple))
+                    rows = src.execute(
+                        f"SELECT * FROM candles WHERE symbol IN ({ph_s}) AND ts >= ?",
+                        (*sym_tuple, cutoff),
+                    ).fetchall()
+                elif sym_tuple:
+                    ph_s = ",".join("?" * len(sym_tuple))
+                    rows = src.execute(f"SELECT * FROM candles WHERE symbol IN ({ph_s})", sym_tuple).fetchall()
+                elif cutoff > 0:
+                    rows = src.execute("SELECT * FROM candles WHERE ts >= ?", (cutoff,)).fetchall()
+                else:
+                    rows = src.execute("SELECT * FROM candles").fetchall()
             else:
-                rows = src.execute(f"SELECT * FROM {tbl}").fetchall()
+                if sym_tuple:
+                    ph_s = ",".join("?" * len(sym_tuple))
+                    rows = src.execute(f"SELECT * FROM cache_meta WHERE symbol IN ({ph_s})", sym_tuple).fetchall()
+                else:
+                    rows = src.execute("SELECT * FROM cache_meta").fetchall()
             if rows:
                 ph = ",".join("?" * len(rows[0]))
                 dst.executemany(f"INSERT OR REPLACE INTO {tbl} VALUES ({ph})", rows)
@@ -179,6 +235,7 @@ def main() -> int:
     parser.add_argument("--remote-user", default=os.environ.get("SYNC_REMOTE_USER", "tradejournal"))
     parser.add_argument("--intervals", default=os.environ.get("SYNC_INTERVALS", "4h,15m,5m,1d,1wk"))
     parser.add_argument("--recent-days", type=int, default=int(os.environ.get("SYNC_RECENT_DAYS", "30")), help="Only export candles within recent N days (0=full)")
+    parser.add_argument("--core-only", action="store_true", help="Fast 5-min pulse: only refresh & sync the 6 core signal symbols")
     parser.add_argument("--skip-fetch", action="store_true", help="Only push existing local candles without re-fetching Yahoo")
     args = parser.parse_args()
 
@@ -186,25 +243,47 @@ def main() -> int:
         print("ERROR: 请提供 --target 或环境变量 SYNC_SSH_TARGET（如 ubuntu@1.2.3.4）", file=sys.stderr)
         return 2
 
-    t0 = time.time()
-    intervals = [x.strip() for x in args.intervals.split(",") if x.strip()]
-    if not args.skip_fetch:
-        info = refresh_local_market(intervals, force=True)
-        print(f"[1/3] Local Yahoo refresh done in {time.time() - t0:.1f}s: {info}", flush=True)
-    else:
-        print("[1/3] Skipped local fetch (--skip-fetch)", flush=True)
+    lock_path = db.data_dir() / "sync.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_f = lock_path.open("w")
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("[skip] Another sync process is already running, skipping overlapping tick.", flush=True)
+        lock_f.close()
+        return 0
 
-    src_db = db.default_db_path()
-    with tempfile.TemporaryDirectory(prefix="tj-sync-") as td:
-        tmp_db = Path(td) / "public_candles.db"
-        c_cnt, m_cnt = export_public_candles(src_db, tmp_db, recent_days=args.recent_days)
-        print(f"[2/3] Exported public-only SQLite ({c_cnt} candles, {m_cnt} series, {tmp_db.stat().st_size // 1024} KB)", flush=True)
-        out = push_and_merge(tmp_db, args.target, args.key, args.remote_db, args.remote_user)
-        print(f"[3/3] Remote hot-merge done in {time.time() - t0:.1f}s: {out}", flush=True)
-    fired = notify_macos_new_signals()
-    if fired:
-        print(f"[4/4] Fired {fired} macOS sound alert(s)", flush=True)
-    return 0
+    try:
+        t0 = time.time()
+        intervals = [x.strip() for x in args.intervals.split(",") if x.strip()]
+        sym_filter = list(signals.CORE_SIGNAL_SYMBOLS) if args.core_only else None
+        recent_days = min(args.recent_days, 7) if args.core_only and args.recent_days > 0 else args.recent_days
+        if not args.skip_fetch:
+            if args.core_only:
+                info = refresh_local_core(intervals, force=True)
+            else:
+                info = refresh_local_market(intervals, force=True)
+            print(f"[1/3] Local Yahoo refresh done in {time.time() - t0:.1f}s: {info}", flush=True)
+        else:
+            print("[1/3] Skipped local fetch (--skip-fetch)", flush=True)
+
+        src_db = db.default_db_path()
+        with tempfile.TemporaryDirectory(prefix="tj-sync-") as td:
+            tmp_db = Path(td) / "public_candles.db"
+            c_cnt, m_cnt = export_public_candles(src_db, tmp_db, recent_days=recent_days, symbols_filter=sym_filter)
+            print(f"[2/3] Exported public-only SQLite ({c_cnt} candles, {m_cnt} series, {tmp_db.stat().st_size // 1024} KB)", flush=True)
+            out = push_and_merge(tmp_db, args.target, args.key, args.remote_db, args.remote_user)
+            print(f"[3/3] Remote hot-merge done in {time.time() - t0:.1f}s: {out}", flush=True)
+        fired = notify_macos_new_signals()
+        if fired:
+            print(f"[4/4] Fired {fired} macOS sound alert(s)", flush=True)
+        return 0
+    finally:
+        try:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
 
 
 if __name__ == "__main__":

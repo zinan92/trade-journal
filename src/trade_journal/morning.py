@@ -406,9 +406,11 @@ def build_morning_summary(
         regime_label = "🟢 常规波动 · 耐心等待"
 
     latest_eq_date = thermometer.get("latestDate") or today
-    fetched_times = sorted(
-        [d.get("fetchedAt") for d in daily_map.values() if d and d.get("fetchedAt")]
-    )
+    fetched_times = [d.get("fetchedAt") for d in daily_map.values() if d and d.get("fetchedAt")]
+    meta_row = conn.execute("SELECT MAX(fetched_at) AS mx FROM cache_meta").fetchone()
+    if meta_row and meta_row["mx"]:
+        fetched_times.append(str(meta_row["mx"]))
+    fetched_times.sort()
     last_updated_at = fetched_times[-1] if fetched_times else scanned_at
     vix_fetched = (daily_map.get("VIX") or {}).get("fetchedAt") or last_updated_at
     freshness = {

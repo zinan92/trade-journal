@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=23">
+  <link rel="stylesheet" href="/css/app.css?v=24">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -91,8 +91,15 @@
           </div>
           <button id="btnSignalSoundTest" class="btn xs" title="测试提醒音并授权系统通知">🔊 试音</button>
         </div>
+        <div id="signalRailStatus" class="sr-status">
+          <div class="sr-st-top">
+            <span class="sr-live-dot"></span>
+            <strong>扫描启动中…</strong>
+          </div>
+          <div class="sr-st-meta">正在读取 6 大核心品种最新 5m/15m/4H 行情…</div>
+        </div>
         <div id="signalRailList" class="sr-list">
-          <div class="sr-empty">正在扫描 6 大核心资产（4H / 15M 长影线与背离）…</div>
+          <div class="sr-empty">正在扫描 6 大核心资产（4H / 15M 上下长影线、抛物线顶/弧形底、MACD 背离）…</div>
         </div>
       </aside>
 
@@ -470,6 +477,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=23"></script>
+  <script src="/js/app.js?v=24"></script>
 </body>
 </html>

@@ -235,8 +235,13 @@ def _local_extrema(bars: list[dict[str, Any]], left: int = 3, right: int = 2) ->
     return out
 
 
-def detect_momentum_fade(bars: list[dict[str, Any]], *, window_bars: int = VISIBLE_RANGE_BARS) -> dict[str, Any] | None:
-    """检测「抛物线斜率减速（球体运动衰减）」与「MACD 顶/底背离」。无清晰信号则返回 None。"""
+def detect_momentum_fade(
+    bars: list[dict[str, Any]],
+    *,
+    window_bars: int = VISIBLE_RANGE_BARS,
+    min_slope_1: float = 0.10,
+) -> dict[str, Any] | None:
+    """检测「抛物线斜率减速（球体运动衰减）」与「MACD 顶/底背离」（多空双向）。无清晰信号则返回 None。"""
     if len(bars) < 40:
         return None
     win = bars[-window_bars:] if len(bars) > window_bars else bars
@@ -247,7 +252,7 @@ def detect_momentum_fade(bars: list[dict[str, Any]], *, window_bars: int = VISIB
     # 1) 抛物线斜率衰减（比较最近两段同向推进的单位 K 线斜率）
     slope_sig: dict[str, Any] | None = None
     if len(pivots) >= 4:
-        # 上涨减速顶：L1 -> H1 -> L2 -> H2 (H2 >= H1*0.996 且 slope2 <= slope1 * 0.58)
+        # 上涨减速顶：L1 -> H1 -> L2 -> H2 (H2 >= H1*0.996 且 slope2 <= slope1 * 0.60)
         highs = [p for p in pivots if p["kind"] == "H"]
         lows = [p for p in pivots if p["kind"] == "L"]
         if len(highs) >= 2 and len(lows) >= 2 and pos >= 62.0:
@@ -258,7 +263,7 @@ def detect_momentum_fade(bars: list[dict[str, Any]], *, window_bars: int = VISIB
             if l_before_h1 and l_before_h2 and (len(win) - 1 - h2["idx"] <= 14):
                 s1 = ((h1["price"] - l_before_h1["price"]) / max(l_before_h1["price"], 1e-9) * 100.0) / max(h1["idx"] - l_before_h1["idx"], 1)
                 s2 = ((h2["price"] - l_before_h2["price"]) / max(l_before_h2["price"], 1e-9) * 100.0) / max(h2["idx"] - l_before_h2["idx"], 1)
-                if h2["price"] >= h1["price"] * 0.996 and s1 > 0.12 and s2 > 0 and s2 <= s1 * 0.6:
+                if h2["price"] >= h1["price"] * 0.996 and s1 > min_slope_1 and s2 > 0 and s2 <= s1 * 0.6:
                     slope_sig = {
                         "type": "slope_top_fade",
                         "bias": "short",
@@ -274,7 +279,7 @@ def detect_momentum_fade(bars: list[dict[str, Any]], *, window_bars: int = VISIB
             if h_before_l1 and h_before_l2 and (len(win) - 1 - l2["idx"] <= 14):
                 s1 = ((h_before_l1["price"] - l1["price"]) / max(h_before_l1["price"], 1e-9) * 100.0) / max(l1["idx"] - h_before_l1["idx"], 1)
                 s2 = ((h_before_l2["price"] - l2["price"]) / max(h_before_l2["price"], 1e-9) * 100.0) / max(l2["idx"] - h_before_l2["idx"], 1)
-                if l2["price"] <= l1["price"] * 1.004 and s1 > 0.12 and s2 > 0 and s2 <= s1 * 0.6:
+                if l2["price"] <= l1["price"] * 1.004 and s1 > min_slope_1 and s2 > 0 and s2 <= s1 * 0.6:
                     slope_sig = {
                         "type": "slope_bottom_curve",
                         "bias": "long",
@@ -359,8 +364,8 @@ def analyze_symbol_signals(
     r15m = compute_visible_range(bars_15m, window_bars=VISIBLE_RANGE_BARS)
 
     wicks_4h = detect_wick_rejections(bars_4h, window_bars=VISIBLE_RANGE_BARS, recent_scan=12)
-    fade_4h = detect_momentum_fade(bars_4h, window_bars=VISIBLE_RANGE_BARS)
-    fade_15m = detect_momentum_fade(bars_15m, window_bars=VISIBLE_RANGE_BARS)
+    fade_4h = detect_momentum_fade(bars_4h, window_bars=VISIBLE_RANGE_BARS, min_slope_1=0.10)
+    fade_15m = detect_momentum_fade(bars_15m, window_bars=VISIBLE_RANGE_BARS, min_slope_1=0.035)
 
     # 由 4H 最新有效长影线或减速背离定调方向
     active_4h_wick = wicks_4h[-1] if wicks_4h else None
@@ -435,6 +440,23 @@ def analyze_symbol_signals(
             "badge": fade_4h["label"],
         })
 
+    if fade_15m:
+        dt_cn = datetime.fromtimestamp(int(fade_15m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        aligned_fade = bias_4h == fade_15m["bias"]
+        alerts.append({
+            "id": f"{sym}:15m:{fade_15m['type']}:{fade_15m['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "15m",
+            "priority": "high" if aligned_fade else "medium",
+            "bias": fade_15m["bias"],
+            "time": int(fade_15m["time"]),
+            "timeCn": dt_cn,
+            "title": f"{'🎯 ' if aligned_fade else ''}{sym} · 15m {fade_15m['label']}",
+            "body": f"{'与 4H 定调同向！' if aligned_fade else ''}{fade_15m['detail']}",
+            "badge": f"15m {fade_15m['label']}",
+        })
+
     # 卡片精简角标（最多显示 1-2 个，平时无信号为 []）
     badges: list[dict[str, str]] = []
     if active_15m_wick and bias_4h == active_15m_wick["bias"]:
@@ -466,7 +488,7 @@ def scan_core_signals(
     symbols: tuple[str, ...] = CORE_SIGNAL_SYMBOLS,
     extended: bool = False,
 ) -> dict[str, Any]:
-    """扫描 6 大核心资产，返回最新 4H/15m 弹窗告警列表与各标的背景/信号摘要。"""
+    """扫描 6 大核心资产，返回最新 4H/15m 告警列表、各标的背景/信号摘要及行情同步心跳。"""
     all_alerts: list[dict[str, Any]] = []
     per_symbol: dict[str, Any] = {}
     for sym in symbols:
@@ -475,9 +497,67 @@ def scan_core_signals(
         all_alerts.extend(info["alerts"])
     # 严格按 K 线时间倒序排列（最新触发的永远在最上方）
     all_alerts.sort(key=lambda a: (int(a.get("time") or 0), 1 if a["priority"] == "sniper" else 0), reverse=True)
+
+    now_dt = datetime.now(tz=CN_TZ)
+    scanned_at = now_dt.isoformat(timespec="seconds")
+    scanned_at_cn = now_dt.strftime("%H:%M:%S")
+
+    # 读取 6 大核心品种最新缓存同步时间与最新 15m/5m K 线时间戳
+    ph = ",".join("?" for _ in symbols)
+    sync_row = conn.execute(
+        f"SELECT MAX(fetched_at) AS latest FROM cache_meta WHERE symbol IN ({ph}) AND interval IN ('5m','15m','4h')",
+        tuple(symbols),
+    ).fetchone()
+    latest_sync_at = (sync_row["latest"] if sync_row else None) or None
+    if not latest_sync_at:
+        any_row = conn.execute("SELECT MAX(fetched_at) AS latest FROM cache_meta").fetchone()
+        latest_sync_at = (any_row["latest"] if any_row else None) or scanned_at
+
+    sync_age_minutes: int | None = None
+    latest_sync_cn = "--"
+    if latest_sync_at:
+        try:
+            sync_dt = datetime.fromisoformat(latest_sync_at).astimezone(CN_TZ)
+            latest_sync_cn = sync_dt.strftime("%H:%M")
+            sync_age_minutes = max(0, int((now_dt - sync_dt).total_seconds() // 60))
+        except Exception:
+            latest_sync_cn = str(latest_sync_at)[11:16]
+
+    bar15_row = conn.execute(
+        f"SELECT MAX(ts) AS mx FROM candles WHERE symbol IN ({ph}) AND interval='15m'",
+        tuple(symbols),
+    ).fetchone()
+    bar5_row = conn.execute(
+        f"SELECT MAX(ts) AS mx FROM candles WHERE symbol IN ({ph}) AND interval='5m'",
+        tuple(symbols),
+    ).fetchone()
+    latest_15m_cn = (
+        datetime.fromtimestamp(int(bar15_row["mx"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        if bar15_row and bar15_row["mx"]
+        else "--"
+    )
+    latest_5m_cn = (
+        datetime.fromtimestamp(int(bar5_row["mx"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        if bar5_row and bar5_row["mx"]
+        else "--"
+    )
+
     return {
         "ok": True,
         "symbols": list(symbols),
+        "scannedAt": scanned_at,
+        "scannedAtCn": scanned_at_cn,
+        "latestSyncAt": latest_sync_at,
+        "latestSyncCn": latest_sync_cn,
+        "syncAgeMinutes": sync_age_minutes,
+        "latest15mBarCn": latest_15m_cn,
+        "latest5mBarCn": latest_5m_cn,
+        "checks": [
+            "4H/15m 长上影(空)",
+            "4H/15m 长下影(多)",
+            "抛物线顶(空)/弧形底(多)",
+            "MACD 顶/底背离",
+        ],
         "alerts": all_alerts,
         "bySymbol": per_symbol,
     }
