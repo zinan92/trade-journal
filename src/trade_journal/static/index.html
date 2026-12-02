@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=22">
+  <link rel="stylesheet" href="/css/app.css?v=23">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -82,20 +82,37 @@
       </div>
     </div>
 
-    <!-- 合并精简后的 2 张核心市场卡：1) 昨日35只自选股广度+1年排位  2) VIX 恐慌中枢 -->
-    <section id="thermoGrid" class="thermo-grid two-cards">
-      <div class="thermo-card">
-        <div class="tc-label">昨日自选股票池表现（加载中…）</div>
-        <div class="tc-loading">正在并发拉取 48 个标的日线计算中位数、均值与 1 年排位…</div>
+    <div class="morning-shell">
+      <aside id="signalRail" class="signal-rail" aria-label="实时信号通知栏">
+        <div class="sr-head">
+          <div class="sr-title">
+            <span>🔔 实时通知</span>
+            <span id="signalRailCount" class="sr-count">0</span>
+          </div>
+          <button id="btnSignalSoundTest" class="btn xs" title="测试提醒音并授权系统通知">🔊 试音</button>
+        </div>
+        <div id="signalRailList" class="sr-list">
+          <div class="sr-empty">正在扫描 6 大核心资产（4H / 15M 长影线与背离）…</div>
+        </div>
+      </aside>
+
+      <div class="morning-main">
+        <!-- 合并精简后的 2 张核心市场卡：1) 昨日35只自选股广度+1年排位  2) VIX 恐慌中枢 -->
+        <section id="thermoGrid" class="thermo-grid two-cards">
+          <div class="thermo-card">
+            <div class="tc-label">昨日自选股票池表现（加载中…）</div>
+            <div class="tc-loading">正在并发拉取 48 个标的日线计算中位数、均值与 1 年排位…</div>
+          </div>
+        </section>
+
+        <!-- 今日大波动预警 & 关键市场事件雷达（黑五/假日、FOMC、CPI/非农、NVDA/AVGO/MU/MRVL 财报倒计时） -->
+        <section id="catalystRadar" class="catalyst-radar hidden"></section>
+
+        <!-- Step 1 / Step 2 / Step 3A-3C 交互式 K 线网格（每步下方紧跟极简自动保存结论框） -->
+        <div id="morningSections" class="morning-sections">
+          <div class="morning-skeleton">正在拉取全盘 4h K 线数据…</div>
+        </div>
       </div>
-    </section>
-
-    <!-- 今日大波动预警 & 关键市场事件雷达（黑五/假日、FOMC、CPI/非农、NVDA/AVGO/MU/MRVL 财报倒计时） -->
-    <section id="catalystRadar" class="catalyst-radar hidden"></section>
-
-    <!-- Step 1 / Step 2 / Step 3A-3C 交互式 K 线网格（每步下方紧跟极简自动保存结论框） -->
-    <div id="morningSections" class="morning-sections">
-      <div class="morning-skeleton">正在拉取全盘 4h K 线数据…</div>
     </div>
   </main>
 
@@ -450,10 +467,9 @@
     </div>
   </div>
 
-  <div id="signalToastStack" class="signal-stack" aria-live="assertive"></div>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=22"></script>
+  <script src="/js/app.js?v=23"></script>
 </body>
 </html>

@@ -419,6 +419,22 @@ def analyze_symbol_signals(
             "badge": f"🎯 15m{'空' if active_15m_wick['bias']=='short' else '多'}扳机" if aligned else f"15m长{'上' if active_15m_wick['bias']=='short' else '下'}影",
         })
 
+    if fade_4h:
+        dt_cn = datetime.fromtimestamp(int(fade_4h["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        alerts.append({
+            "id": f"{sym}:4h:{fade_4h['type']}:{fade_4h['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "4h",
+            "priority": "medium",
+            "bias": fade_4h["bias"],
+            "time": int(fade_4h["time"]),
+            "timeCn": dt_cn,
+            "title": f"{sym} · 4H {fade_4h['label']}",
+            "body": fade_4h["detail"],
+            "badge": fade_4h["label"],
+        })
+
     # 卡片精简角标（最多显示 1-2 个，平时无信号为 []）
     badges: list[dict[str, str]] = []
     if active_15m_wick and bias_4h == active_15m_wick["bias"]:
@@ -457,8 +473,8 @@ def scan_core_signals(
         info = analyze_symbol_signals(conn, sym, extended=extended)
         per_symbol[info["symbol"]] = info
         all_alerts.extend(info["alerts"])
-    # 按最新 K 线时间倒序，15m 同向狙击排最前
-    all_alerts.sort(key=lambda a: (1 if a["priority"] == "sniper" else 0, a["time"]), reverse=True)
+    # 严格按 K 线时间倒序排列（最新触发的永远在最上方）
+    all_alerts.sort(key=lambda a: (int(a.get("time") or 0), 1 if a["priority"] == "sniper" else 0), reverse=True)
     return {
         "ok": True,
         "symbols": list(symbols),

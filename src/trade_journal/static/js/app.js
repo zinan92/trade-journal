@@ -2545,17 +2545,19 @@
       }
     });
 
-    $('btnAlertToggle')?.addEventListener('click', async () => {
+    const triggerSoundCheck = async () => {
       playSignalChime('sniper');
       if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         try { await Notification.requestPermission(); } catch {}
       }
-      if (S.activeAlerts.length) {
-        S.activeAlerts.slice(0, 3).forEach((a) => showSignalToast(a, { sound: false, native: false }));
-      } else {
-        toast('🔔 4H/15m 长影线声音提醒已常开（当前 6 大资产暂无新触发信号）');
-      }
-    });
+      if (S.view !== 'morning') switchView('morning');
+      $('signalRail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      toast(S.activeAlerts.length
+        ? `🔔 声音提醒已就绪，左侧栏共 ${S.activeAlerts.length} 条信号（最新在最上）`
+        : '🔔 声音提醒已常开（当前 6 大资产暂无新触发信号）');
+    };
+    $('btnAlertToggle')?.addEventListener('click', triggerSoundCheck);
+    $('btnSignalSoundTest')?.addEventListener('click', triggerSoundCheck);
     $('btnCacheClose').addEventListener('click', closeCacheModal);
     $('cacheModal').addEventListener('click', (ev) => {
       if (ev.target === $('cacheModal')) closeCacheModal();
@@ -2819,10 +2821,8 @@
     } catch {}
   }
 
-  function showSignalToast(alert, { sound = true, native = true } = {}) {
-    const stack = $('signalToastStack');
-    if (sound) playSignalChime(alert.priority);
-    if (native && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  function fireNativeNotification(alert) {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try {
         const n = new Notification(alert.title, { body: alert.body, tag: alert.id });
         n.onclick = () => {
@@ -2831,34 +2831,36 @@
         };
       } catch {}
     }
-    if (!stack) return;
-    if (stack.querySelector(`[data-sigid="${CSS.escape(alert.id)}"]`)) return;
-    const card = document.createElement('div');
-    card.className = `signal-toast ${alert.bias === 'short' ? 'bear' : 'bull'} ${alert.priority === 'sniper' ? 'sniper' : ''}`;
-    card.dataset.sigid = alert.id;
-    card.innerHTML = `
-      <div class="st-head">
-        <span>${esc(alert.title)}</span>
-        <button class="st-close" type="button" title="关闭">✕</button>
-      </div>
-      <div class="st-body">${esc(alert.body)}</div>
-      <div class="st-foot">
-        <span>K 线时间 ${esc(alert.timeCn || '')}</span>
-        <span>点击打开四联图 ↗</span>
-      </div>
-    `;
-    card.querySelector('.st-close').addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      card.remove();
+  }
+
+  function renderSignalRail(alerts, newIdSet = new Set()) {
+    const list = $('signalRailList');
+    const cnt = $('signalRailCount');
+    if (cnt) cnt.textContent = String(alerts.length);
+    if (!list) return;
+    if (!alerts.length) {
+      list.innerHTML = '<div class="sr-empty">当前 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）暂无新触发的 4H/15m 长影线或背离信号，每 60 秒自动扫描。</div>';
+      return;
+    }
+    // 严格按时间倒序展示（最新在最上面）
+    const ordered = [...alerts].sort((a, b) => Number(b.time || 0) - Number(a.time || 0));
+    list.innerHTML = ordered.map((a) => {
+      const isNew = newIdSet.has(a.id);
+      const cls = `${a.bias === 'short' ? 'bear' : 'bull'}${isNew ? ' is-new' : ''}`;
+      return `
+        <div class="sr-card ${cls}" data-sr-sym="${esc(a.symbol)}" title="点击打开 ${esc(a.symbol)} 四联图">
+          <div class="sr-card-top">
+            <span>${esc(a.timeCn || '--')} · ${esc((a.level || '').toUpperCase())}</span>
+            ${isNew ? '<span class="sr-new-tag">NEW</span>' : '<span>四联图 ↗</span>'}
+          </div>
+          <div class="sr-card-title">${esc(a.title)}</div>
+          <div class="sr-card-body">${esc(a.body)}</div>
+        </div>
+      `;
+    }).join('');
+    list.querySelectorAll('[data-sr-sym]').forEach((el) => {
+      el.addEventListener('click', () => openZoomModal(el.dataset.srSym, 'mtf'));
     });
-    card.addEventListener('click', () => {
-      card.remove();
-      openZoomModal(alert.symbol, 'mtf');
-    });
-    stack.prepend(card);
-    // 最多同时展示 2 条，15 秒后自动淡出，不遮挡右侧图面
-    while (stack.children.length > 2) stack.lastElementChild.remove();
-    setTimeout(() => { try { card.remove(); } catch {} }, 15000);
   }
 
   async function pollSignalRadar({ initial = false } = {}) {
@@ -2872,20 +2874,25 @@
         btn.textContent = alerts.length ? `🔔 提醒开 (${alerts.length})` : '🔔 提醒开';
       }
       const seen = loadSeenSignalIds();
-      const nowSec = Math.floor(Date.now() / 1000);
-      let hasNew = false;
+      const newIds = new Set();
+      let topNew = null;
       alerts.forEach((a) => {
         if (!seen.has(a.id)) {
           seen.add(a.id);
-          hasNew = true;
-          // 首次打开页面只弹窗提示最近 6 小时内的新鲜信号，避免一口气刷屏历史信号；60s 轮询发现的新信号一律弹窗+响铃
-          const isFresh = (nowSec - Number(a.time || 0)) <= 6 * 3600;
-          if (!initial || isFresh) {
-            showSignalToast(a, { sound: true, native: true });
-          }
+          newIds.add(a.id);
+          if (!topNew) topNew = a;
         }
       });
-      if (hasNew) saveSeenSignalIds(seen);
+      renderSignalRail(alerts, newIds);
+      if (newIds.size) {
+        saveSeenSignalIds(seen);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const freshNew = alerts.filter((a) => newIds.has(a.id) && (!initial || (nowSec - Number(a.time || 0)) <= 6 * 3600));
+        if (freshNew.length) {
+          playSignalChime(freshNew.some((a) => a.priority === 'sniper') ? 'sniper' : 'high');
+          freshNew.slice(0, 2).forEach((a) => fireNativeNotification(a));
+        }
+      }
     } catch {}
   }
 
