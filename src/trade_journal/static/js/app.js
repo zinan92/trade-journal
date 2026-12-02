@@ -101,6 +101,76 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function isDarkTheme() {
+    return document.documentElement.dataset.theme === 'dark';
+  }
+
+  function chartThemeOpts(fontSize = 10) {
+    const dark = isDarkTheme();
+    return {
+      layout: {
+        background: { color: dark ? '#161b22' : '#ffffff' },
+        textColor: dark ? '#9fb0c7' : '#374151',
+        fontSize,
+        fontFamily: 'SF Mono, ui-monospace, Menlo, monospace',
+      },
+      grid: {
+        vertLines: { color: dark ? '#1f2733' : '#f3f2ee' },
+        horzLines: { color: dark ? '#1f2733' : '#f3f2ee' },
+      },
+      rightPriceScale: { borderColor: dark ? '#283141' : '#e4e1d8' },
+      timeScale: { borderColor: dark ? '#283141' : '#e4e1d8' },
+    };
+  }
+
+  function candleThemeOpts(extra = {}) {
+    const dark = isDarkTheme();
+    return {
+      ...HOLLOW_CANDLE_OPTS,
+      upColor: dark ? '#161b22' : '#ffffff',
+      ...extra,
+    };
+  }
+
+  function applyTheme(mode) {
+    const dark = mode === 'dark';
+    if (dark) document.documentElement.dataset.theme = 'dark';
+    else delete document.documentElement.dataset.theme;
+    try { localStorage.setItem('tj_theme', dark ? 'dark' : 'light'); } catch {}
+    const btn = $('btnThemeToggle');
+    if (btn) btn.textContent = dark ? '☀ 浅色' : '🌙 深色';
+
+    const upFill = dark ? '#161b22' : '#ffffff';
+    morningChartInstances.forEach((item) => {
+      try {
+        item.chart.applyOptions(chartThemeOpts(10));
+        if (item.series) item.series.applyOptions({ upColor: upFill });
+      } catch {}
+    });
+    mtfCharts.forEach((item) => {
+      try {
+        item.chart.applyOptions(chartThemeOpts(11));
+        if (item.series) item.series.applyOptions({ upColor: upFill });
+      } catch {}
+    });
+    inlineThumbCharts.forEach((item) => {
+      try {
+        const ch = item.chart || item;
+        ch.applyOptions({
+          layout: { background: { color: dark ? '#161b22' : '#ffffff' }, textColor: dark ? '#93a1b5' : '#9ca3af' },
+          grid: { vertLines: { visible: false }, horzLines: { color: dark ? '#1f2733' : '#f5f4f0' } },
+        });
+        if (item.series) item.series.applyOptions({ upColor: upFill });
+      } catch {}
+    });
+    if (zoomChart) {
+      try {
+        zoomChart.applyOptions(chartThemeOpts(11));
+        if (zoomCandleSeries) zoomCandleSeries.applyOptions({ upColor: upFill });
+      } catch {}
+    }
+  }
+
   async function api(method, url, body) {
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
     if (body !== undefined) opts.body = JSON.stringify(body);
@@ -171,7 +241,7 @@
   }
 
   function destroyInlineThumbCharts() {
-    inlineThumbCharts.forEach((c) => { try { c.remove(); } catch {} });
+    inlineThumbCharts.forEach((item) => { try { (item.chart || item).remove(); } catch {} });
     inlineThumbCharts = [];
   }
 
@@ -388,15 +458,15 @@
           const c = LightweightCharts.createChart(canvasEl, {
             width: canvasEl.clientWidth || 190,
             height: 96,
-            layout: { background: { color: '#ffffff' }, textColor: '#9ca3af', fontSize: 9 },
-            grid: { vertLines: { visible: false }, horzLines: { color: '#f5f4f0' } },
+            layout: { background: { color: isDarkTheme() ? '#161b22' : '#ffffff' }, textColor: isDarkTheme() ? '#93a1b5' : '#9ca3af', fontSize: 9 },
+            grid: { vertLines: { visible: false }, horzLines: { color: isDarkTheme() ? '#1f2733' : '#f5f4f0' } },
             rightPriceScale: { visible: false },
             timeScale: { visible: false },
             crosshair: { mode: LightweightCharts.CrosshairMode.Hidden },
             handleScroll: false,
             handleScale: false,
           });
-          const cs = c.addCandlestickSeries({ ...HOLLOW_CANDLE_OPTS, priceLineVisible: false });
+          const cs = c.addCandlestickSeries(candleThemeOpts({ priceLineVisible: false }));
           cs.setData(bars);
           EMA_LINES.slice(0, 2).forEach((cfg) => {
             const pts = calcEma(data.candles, cfg.period).slice(-bars.length);
@@ -405,7 +475,7 @@
             ln.setData(pts);
           });
           c.timeScale().fitContent();
-          inlineThumbCharts.push(c);
+          inlineThumbCharts.push({ chart: c, series: cs });
         }
       } catch {
         // Ignore single thumbnail load error
@@ -1171,36 +1241,29 @@
     const bars = card.candles || [];
     if (!bars.length) return;
     const isIntraday = ['5m', '15m', '30m', '1h', '4h'].includes(interval);
+    const th = chartThemeOpts(10);
     const c = LightweightCharts.createChart(el, {
       width: el.clientWidth || 295,
       height: el.clientHeight || 195,
-      layout: {
-        background: { color: '#ffffff' },
-        textColor: '#52525b',
-        fontSize: 10,
-        fontFamily: 'SF Mono, ui-monospace, Menlo, monospace',
-      },
-      grid: { vertLines: { color: '#f5f4f0' }, horzLines: { color: '#f5f4f0' } },
+      layout: th.layout,
+      grid: th.grid,
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
       rightPriceScale: {
         borderVisible: true,
-        borderColor: '#e4e1d8',
+        borderColor: th.rightPriceScale.borderColor,
         autoScale: true,
         scaleMargins: { top: 0.08, bottom: 0.08 },
       },
       timeScale: {
         borderVisible: true,
-        borderColor: '#e4e1d8',
+        borderColor: th.timeScale.borderColor,
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 3,
       },
       ...FULL_CHART_INTERACTION,
     });
-    const cs = c.addCandlestickSeries({
-      ...HOLLOW_CANDLE_OPTS,
-      priceLineVisible: false,
-    });
+    const cs = c.addCandlestickSeries(candleThemeOpts({ priceLineVisible: false }));
     cs.setData(bars);
     if (S.morningEma) {
       EMA_LINES.forEach((cfg) => {
@@ -1223,7 +1286,7 @@
       }
     });
     ro.observe(el);
-    const entry = { chart: c, ro, barCount: bars.length };
+    const entry = { chart: c, series: cs, ro, barCount: bars.length };
     morningChartInstances.push(entry);
     if (chartRegistry && el.dataset.chartkey) {
       chartRegistry[el.dataset.chartkey] = entry;
@@ -1596,17 +1659,18 @@
         }
         const a = f.analysis || {};
         const isIntraday = iv !== '1wk';
+        const th = chartThemeOpts(11);
         const chart = LightweightCharts.createChart(container, {
           width: container.clientWidth || 640,
           height: 268,
-          layout: { background: { color: '#ffffff' }, textColor: '#374151', fontFamily: 'SF Mono, ui-monospace, Menlo, monospace', fontSize: 11 },
-          grid: { vertLines: { color: '#f3f2ee' }, horzLines: { color: '#f3f2ee' } },
+          layout: th.layout,
+          grid: th.grid,
           crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-          rightPriceScale: { borderColor: '#e4e1d8', borderVisible: true, autoScale: true },
-          timeScale: { borderColor: '#e4e1d8', borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 5 },
+          rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
+          timeScale: { borderColor: th.timeScale.borderColor, borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 5 },
           ...FULL_CHART_INTERACTION,
         });
-        const seriesOpts = { ...HOLLOW_CANDLE_OPTS };
+        const seriesOpts = candleThemeOpts();
         if ((iv === '15m' || iv === '5m') && plan) {
           const planVals = iv === '15m'
             ? [plan.sl, plan.entry, plan.tp1, plan.tp2]
@@ -1740,7 +1804,7 @@
 
         const defaultVisible = iv === '1wk' ? 88 : (iv === '4h' ? 105 : 85);
         resetChartAxes(chart, bars.length, defaultVisible);
-        mtfCharts.push({ chart, count: bars.length, visible: defaultVisible });
+        mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible });
       });
     } catch (e) {
       grid.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} 四级别联图失败：${esc(e.message)}</div>`;
@@ -1793,19 +1857,18 @@
       $('zoomPct').className = `chg-tag ${data.changePct >= 0 ? 'sc-up' : 'sc-dn'}`;
 
       const isIntraday = ['5m', '15m', '30m', '1h', '4h'].includes(mode);
+      const th = chartThemeOpts(11);
       zoomChart = LightweightCharts.createChart(el, {
         width: el.clientWidth || 880,
         height: 480,
-        layout: { background: { color: '#ffffff' }, textColor: '#374151', fontFamily: 'SF Mono, ui-monospace, Menlo, monospace' },
-        grid: { vertLines: { color: '#f3f2ee' }, horzLines: { color: '#f3f2ee' } },
+        layout: th.layout,
+        grid: th.grid,
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: '#e4e1d8', borderVisible: true, autoScale: true },
-        timeScale: { borderColor: '#e4e1d8', borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 4 },
+        rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
+        timeScale: { borderColor: th.timeScale.borderColor, borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 4 },
         ...FULL_CHART_INTERACTION,
       });
-      zoomCandleSeries = zoomChart.addCandlestickSeries({
-        ...HOLLOW_CANDLE_OPTS,
-      });
+      zoomCandleSeries = zoomChart.addCandlestickSeries(candleThemeOpts());
       const bars = data.candles || [];
       zoomCandleSeries.setData(bars);
       zoomEmaSeriesList = [];
@@ -2357,6 +2420,10 @@
     $('coachBackdrop').addEventListener('click', closeCoachDrawer);
     $('btnCoachToPlan').addEventListener('click', applyCoachToTodayPlan);
     $('btnOpenCache').addEventListener('click', openCacheModal);
+    $('btnThemeToggle')?.addEventListener('click', () => {
+      applyTheme(isDarkTheme() ? 'light' : 'dark');
+    });
+    applyTheme(isDarkTheme() ? 'dark' : 'light');
     $('btnCacheClose').addEventListener('click', closeCacheModal);
     $('cacheModal').addEventListener('click', (ev) => {
       if (ev.target === $('cacheModal')) closeCacheModal();
