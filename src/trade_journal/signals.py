@@ -154,13 +154,20 @@ def detect_wick_rejections(
         upper = h - max(o, c)
         lower = min(o, c) - l
         eff_body = max(body, total * 0.08)
+        after = win[idx + 1:]
+        last_close = float(win[-1]["close"])
 
-        # 1) 长上影线回收（看空：必须位于箱体上半区，避免低位小反弹误判为双顶）
+        # 1) 长上影线回收（看空：必须位于箱体上半区，且后续 K 线未突破该上影高点——一旦突破即立刻失效）
         if bias_filter in (None, "short"):
             hi_pos = max((h - lo) / span * 100.0, (h - loc_lo) / loc_span * 100.0)
             near_double_top = hi_pos >= 55.0 and any(ph > 0 and abs(h - ph) / ph <= 0.012 for ph in prior_highs)
+            upper_broken = (
+                last_close > h
+                or any(float(ab["close"]) > h or float(ab["high"]) > h * 1.0015 for ab in after)
+            )
             is_upper_wick = (
-                upper >= eff_body * 1.35
+                not upper_broken
+                and upper >= eff_body * 1.35
                 and upper >= total * 0.42
                 and upper >= max(lower, total * 0.05) * 1.8  # 严格踢掉上下对称十字星
                 and c <= h - upper * 0.65
@@ -182,12 +189,17 @@ def detect_wick_rejections(
                     "label": tag,
                 })
 
-        # 2) 长下影线回收（看多：必须位于箱体下半区，避免高位浅回踩误判为双底）
+        # 2) 长下影线回收（看多：必须位于箱体下半区，且后续 K 线未跌破该下影低点——一旦跌破即立刻失效）
         if bias_filter in (None, "long"):
             lo_pos = min((l - lo) / span * 100.0, (l - loc_lo) / loc_span * 100.0)
             near_double_bottom = lo_pos <= 45.0 and any(pl > 0 and abs(l - pl) / pl <= 0.012 for pl in prior_lows)
+            lower_broken = (
+                last_close < l
+                or any(float(ab["close"]) < l or float(ab["low"]) < l * 0.9985 for ab in after)
+            )
             is_lower_wick = (
-                lower >= eff_body * 1.35
+                not lower_broken
+                and lower >= eff_body * 1.35
                 and lower >= total * 0.42
                 and lower >= max(upper, total * 0.05) * 1.8  # 严格踢掉对称十字星
                 and c >= l + lower * 0.65
@@ -248,6 +260,18 @@ def detect_momentum_fade(
     rng = compute_visible_range(win, window_bars=len(win))
     pos = float(rng["posPct"] or 50.0)
     pivots = _local_extrema(win, left=3, right=2)
+    last_close = float(win[-1]["close"])
+
+    def _pivot_still_valid(pivot_idx: int, pivot_price: float, bias: str) -> bool:
+        """若后续 K 线已强势突破该顶部（看空失效）或跌破该底部（看多失效），则背离/减速信号立即作废。"""
+        after = win[pivot_idx + 1:]
+        if bias == "short":
+            if last_close > pivot_price:
+                return False
+            return not any(float(ab["close"]) > pivot_price * 1.0015 or float(ab["high"]) > pivot_price * 1.004 for ab in after)
+        if last_close < pivot_price:
+            return False
+        return not any(float(ab["close"]) < pivot_price * 0.9985 or float(ab["low"]) < pivot_price * 0.996 for ab in after)
 
     # 1) 抛物线斜率衰减（比较最近两段同向推进的单位 K 线斜率）
     slope_sig: dict[str, Any] | None = None
@@ -260,7 +284,7 @@ def detect_momentum_fade(
             # 找 h1 前一个 L 和 h2 前一个 L
             l_before_h1 = next((p for p in reversed(pivots) if p["kind"] == "L" and p["idx"] < h1["idx"]), None)
             l_before_h2 = next((p for p in reversed(pivots) if p["kind"] == "L" and h1["idx"] < p["idx"] < h2["idx"]), None)
-            if l_before_h1 and l_before_h2 and (len(win) - 1 - h2["idx"] <= 14):
+            if l_before_h1 and l_before_h2 and (len(win) - 1 - h2["idx"] <= 14) and _pivot_still_valid(h2["idx"], h2["price"], "short"):
                 s1 = ((h1["price"] - l_before_h1["price"]) / max(l_before_h1["price"], 1e-9) * 100.0) / max(h1["idx"] - l_before_h1["idx"], 1)
                 s2 = ((h2["price"] - l_before_h2["price"]) / max(l_before_h2["price"], 1e-9) * 100.0) / max(h2["idx"] - l_before_h2["idx"], 1)
                 if h2["price"] >= h1["price"] * 0.996 and s1 > min_slope_1 and s2 > 0 and s2 <= s1 * 0.6:
@@ -276,7 +300,7 @@ def detect_momentum_fade(
             l1, l2 = lows[-2], lows[-1]
             h_before_l1 = next((p for p in reversed(pivots) if p["kind"] == "H" and p["idx"] < l1["idx"]), None)
             h_before_l2 = next((p for p in reversed(pivots) if p["kind"] == "H" and l1["idx"] < p["idx"] < l2["idx"]), None)
-            if h_before_l1 and h_before_l2 and (len(win) - 1 - l2["idx"] <= 14):
+            if h_before_l1 and h_before_l2 and (len(win) - 1 - l2["idx"] <= 14) and _pivot_still_valid(l2["idx"], l2["price"], "long"):
                 s1 = ((h_before_l1["price"] - l1["price"]) / max(h_before_l1["price"], 1e-9) * 100.0) / max(l1["idx"] - h_before_l1["idx"], 1)
                 s2 = ((h_before_l2["price"] - l2["price"]) / max(h_before_l2["price"], 1e-9) * 100.0) / max(l2["idx"] - h_before_l2["idx"], 1)
                 if l2["price"] <= l1["price"] * 1.004 and s1 > min_slope_1 and s2 > 0 and s2 <= s1 * 0.6:
@@ -298,7 +322,7 @@ def detect_momentum_fade(
         lows = [p for p in pivots if p["kind"] == "L" and p["time"] in m_by_t]
         if len(highs) >= 2 and pos >= 62.0:
             h1, h2 = highs[-2], highs[-1]
-            if (len(win) - 1 - h2["idx"] <= 14) and h2["price"] >= h1["price"] * 0.996:
+            if (len(win) - 1 - h2["idx"] <= 14) and h2["price"] >= h1["price"] * 0.996 and _pivot_still_valid(h2["idx"], h2["price"], "short"):
                 d1, d2 = m_by_t[h1["time"]], m_by_t[h2["time"]]
                 if d1 > 0 and d2 < d1 * 0.82:
                     macd_sig = {
@@ -311,7 +335,7 @@ def detect_momentum_fade(
                     }
         if not macd_sig and len(lows) >= 2 and pos <= 38.0:
             l1, l2 = lows[-2], lows[-1]
-            if (len(win) - 1 - l2["idx"] <= 14) and l2["price"] <= l1["price"] * 1.004:
+            if (len(win) - 1 - l2["idx"] <= 14) and l2["price"] <= l1["price"] * 1.004 and _pivot_still_valid(l2["idx"], l2["price"], "long"):
                 d1, d2 = m_by_t[l1["time"]], m_by_t[l2["time"]]
                 if d1 < 0 and d2 > d1 * 0.82:
                     macd_sig = {
@@ -440,7 +464,7 @@ def analyze_symbol_signals(
             "badge": fade_4h["label"],
         })
 
-    if fade_15m:
+    if fade_15m and (bias_4h is None or fade_15m["bias"] == bias_4h):
         dt_cn = datetime.fromtimestamp(int(fade_15m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
         aligned_fade = bias_4h == fade_15m["bias"]
         alerts.append({

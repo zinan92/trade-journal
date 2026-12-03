@@ -775,6 +775,10 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     assert wicks_hit[0]["kind"] == "upper_wick_reject"
     assert wicks_hit[0]["bias"] == "short"
 
+    # 后续 K 线强势突破上影高点（3716 -> 3780），旧上影看空信号必须立即失效
+    bars_broken = bars + [{"time": 1700000000 + 32 * 14400, "open": 3680.0, "high": 3790.0, "low": 3678.0, "close": 3780.0, "volume": 1500}]
+    assert signals.detect_wick_rejections(bars_broken, window_bars=40, recent_scan=4) == []
+
     # 2. 测试 /api/signals/radar 端点
     monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
     monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")
