@@ -816,7 +816,7 @@ html, body {
   transition: width 0.16s ease;
 }
 .zoom-card.mtf-mode {
-  width: min(1440px, 96vw);
+  width: min(1560px, 97vw);
 }
 .zoom-head {
   padding: 10px 16px; border-bottom: 1px solid var(--line);
@@ -885,13 +885,13 @@ html, body {
   font-size: 11.5px; color: #57534e; font-family: var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.mtf-pane-chart { width: 100%; height: 268px; }
+.mtf-pane-chart { width: 100%; height: 340px; }
 .mtf-loading {
   grid-column: 1 / -1; text-align: center; padding: 64px 20px; color: var(--muted); font-size: 14px;
 }
 @media (max-width: 960px) {
   .mtf-grid { grid-template-columns: 1fr; }
-  .mtf-pane-chart { height: 240px; }
+  .mtf-pane-chart { height: 280px; }
 }
 
 

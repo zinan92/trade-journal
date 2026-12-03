@@ -1232,13 +1232,13 @@
     ts.setVisibleLogicalRange({ from: r.to - nextSpan, to: r.to });
   }
 
-  function resetChartAxes(c, barCount, defaultBars = 68) {
+  function resetChartAxes(c, barCount, defaultBars = 68, rightPad = 2) {
     if (!c) return;
     try { c.priceScale('right').applyOptions({ autoScale: true }); } catch {}
     if (barCount > defaultBars + 4) {
-      c.timeScale().setVisibleLogicalRange({ from: barCount - defaultBars, to: barCount + 2 });
+      c.timeScale().setVisibleLogicalRange({ from: barCount - defaultBars, to: barCount + rightPad });
     } else {
-      c.timeScale().fitContent();
+      c.timeScale().setVisibleLogicalRange({ from: -1, to: barCount + rightPad });
     }
   }
 
@@ -1712,15 +1712,28 @@
         }
         const a = f.analysis || {};
         const isIntraday = iv !== '1wk';
+        const rightPad = (iv === '15m' || iv === '5m') ? 24 : (iv === '4h' ? 16 : 12);
         const th = chartThemeOpts(11);
+        const chartHeight = container.clientHeight || 340;
         const chart = LightweightCharts.createChart(container, {
-          width: container.clientWidth || 640,
-          height: 268,
+          width: container.clientWidth || 700,
+          height: chartHeight,
           layout: th.layout,
           grid: th.grid,
           crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-          rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
-          timeScale: { borderColor: th.timeScale.borderColor, borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 5 },
+          rightPriceScale: {
+            borderColor: th.rightPriceScale.borderColor,
+            borderVisible: true,
+            autoScale: true,
+            scaleMargins: { top: 0.05, bottom: 0.06 },
+          },
+          timeScale: {
+            borderColor: th.timeScale.borderColor,
+            borderVisible: true,
+            timeVisible: isIntraday,
+            secondsVisible: false,
+            rightOffset: rightPad,
+          },
           ...FULL_CHART_INTERACTION,
         });
         const seriesOpts = candleThemeOpts();
@@ -1880,9 +1893,9 @@
           series.setMarkers(markers);
         }
 
-        const defaultVisible = iv === '1wk' ? 78 : (iv === '4h' ? 68 : 68);
-        resetChartAxes(chart, bars.length, defaultVisible);
-        mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible });
+        const defaultVisible = iv === '1wk' ? 80 : (iv === '4h' ? 76 : (iv === '15m' ? 96 : 88));
+        resetChartAxes(chart, bars.length, defaultVisible, rightPad);
+        mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible, rightPad });
 
         // 可选同步 MACD 副图（仅当点击顶栏 MACD 开关打开时渲染）
         if (S.mtfShowMacd && (iv === '4h' || iv === '15m')) {
@@ -1895,7 +1908,7 @@
               layout: th.layout,
               grid: th.grid,
               rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
-              timeScale: { borderColor: th.timeScale.borderColor, borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5 },
+              timeScale: { borderColor: th.timeScale.borderColor, borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: rightPad },
               handleScroll: false,
               handleScale: false,
             });
@@ -2704,9 +2717,9 @@
     });
     $('btnZoomReset').addEventListener('click', () => {
       if (S.zoomInterval === 'mtf') {
-        mtfCharts.forEach((item) => resetChartAxes(item.chart, item.count || 100, item.visible || 85));
+        mtfCharts.forEach((item) => resetChartAxes(item.chart, item.count || 100, item.visible || 85, item.rightPad || 16));
       } else if (zoomChart) {
-        resetChartAxes(zoomChart, S.zoomBarCount || 100, 100);
+        resetChartAxes(zoomChart, S.zoomBarCount || 100, 100, 14);
       }
     });
     $('btnZoomClose').addEventListener('click', closeZoomModal);
