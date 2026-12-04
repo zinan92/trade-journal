@@ -261,8 +261,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/signals/radar")
     def api_signals_radar(extended: bool = False) -> dict[str, Any]:
-        """实时扫描 8 大宏观资产（SPX/DJI/NDX/GOLD/SILVER/WTI/BTC/ETH）的 4H/15m 信号矩阵。"""
-        return signals.scan_core_signals(conn, extended=extended)
+        """实时扫描 8 大常驻宏观资产 + 全自选池（有 4H 定调才动态进矩阵，4H+15M 同向共振橙框高亮）。"""
+        extra_symbols: list[tuple[str, str]] = []
+        for sec in morning.MORNING_SECTIONS:
+            if sec["id"] == "indices":
+                continue
+            grp = "ETF" if sec["id"] == "etfs" else sec["step"].replace("Step ", "")
+            for item in sec["items"]:
+                extra_symbols.append((item["symbol"], grp))
+        return signals.scan_core_signals(conn, extra_symbols=extra_symbols, extended=extended)
 
     @app.get("/api/briefings")
     def api_briefings_list() -> dict[str, Any]:

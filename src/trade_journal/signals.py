@@ -842,19 +842,35 @@ def scan_core_signals(
     conn: sqlite3.Connection,
     *,
     symbols: tuple[str, ...] = CORE_SIGNAL_SYMBOLS,
+    extra_symbols: list[tuple[str, str]] | None = None,
     extended: bool = False,
 ) -> dict[str, Any]:
-    """扫描 6 大核心资产，返回最新 4H/15m 告警列表、各标的背景/信号摘要及行情同步心跳。"""
+    """扫描 8 大常驻宏观资产 + 可选全自选池动态 4H/15M 触发矩阵。
+
+    规则：
+    1. 常驻资产（8 大宏观）永远显示在顶部，无信号显示占位符。
+    2. 其他自选资产（ETF / 9 大赛道个股）：
+       - 无 4H 定调信号 → 隐藏，不进入矩阵；
+       - 有 4H 定调信号但无 15M 信号 → 进入动态区，右侧留空等待 15M；
+       - 4H 与 15M 同向对齐 → 橙色高亮置顶并触发共振提醒。
+    """
     all_alerts: list[dict[str, Any]] = []
     per_symbol: dict[str, Any] = {}
     matrix: list[dict[str, Any]] = []
+    seen_syms: set[str] = set()
+
     for sym in symbols:
         info = analyze_symbol_signals(conn, sym, extended=extended)
+        seen_syms.add(info["symbol"])
         per_symbol[info["symbol"]] = info
         all_alerts.extend(info["alerts"])
+        has_sniper = any(x.get("aligned") for x in (info["col15m"] or []))
         matrix.append({
             "symbol": info["symbol"],
             "label": info["label"],
+            "group": "宏观",
+            "pinned": True,
+            "hasSniper": has_sniper,
             "bias4h": info["bias4h"],
             "pos4h": (info.get("range4h") or {}).get("posPct"),
             "wkPos": (info.get("wkBg") or {}).get("posPct"),
@@ -862,6 +878,48 @@ def scan_core_signals(
             "col15m": info["col15m"],
             "waitHint": info["waitHint"],
         })
+
+    dynamic_rows: list[dict[str, Any]] = []
+    if extra_symbols:
+        for raw_sym, grp in extra_symbols:
+            norm_sym, _, _ = market.normalize_symbol(raw_sym)
+            if norm_sym in seen_syms:
+                continue
+            seen_syms.add(norm_sym)
+            info = analyze_symbol_signals(conn, norm_sym, extended=extended)
+            # 隐藏规则：非核心资产没有 4H 信号时不出现在矩阵里
+            if not info["col4h"]:
+                continue
+            aligned_15m = [x for x in (info["col15m"] or []) if x.get("aligned")]
+            has_sniper = len(aligned_15m) > 0
+            per_symbol[info["symbol"]] = info
+            if has_sniper:
+                # 仅在 4H + 15M 同向共振时推入提醒列表（触发橙框与提示音）
+                all_alerts.extend([a for a in info["alerts"] if a.get("level") == "15m" and a.get("bias") == info["bias4h"]])
+            latest_t = max(
+                [int(x.get("time") or 0) for x in (aligned_15m or info["col4h"])] or [0]
+            )
+            dynamic_rows.append({
+                "symbol": info["symbol"],
+                "label": info["label"],
+                "group": grp,
+                "pinned": False,
+                "hasSniper": has_sniper,
+                "bias4h": info["bias4h"],
+                "pos4h": (info.get("range4h") or {}).get("posPct"),
+                "wkPos": (info.get("wkBg") or {}).get("posPct"),
+                "col4h": info["col4h"],
+                "col15m": aligned_15m,
+                "waitHint": info["waitHint"],
+                "_sortTs": latest_t,
+            })
+
+        # 4H + 15M 同向共振（橙框）排在动态区最上面，其次按最新 4H 触发时间倒序
+        dynamic_rows.sort(key=lambda r: (1 if r["hasSniper"] else 0, r["_sortTs"]), reverse=True)
+        for r in dynamic_rows:
+            r.pop("_sortTs", None)
+        matrix.extend(dynamic_rows)
+
     # 严格按 K 线时间倒序排列（最新触发的永远在最上方）
     all_alerts.sort(key=lambda a: (int(a.get("time") or 0), 1 if a["priority"] == "sniper" else 0), reverse=True)
 
@@ -912,6 +970,8 @@ def scan_core_signals(
     return {
         "ok": True,
         "symbols": list(symbols),
+        "totalScanned": len(seen_syms),
+        "dynamicCount": len(dynamic_rows),
         "scannedAt": scanned_at,
         "scannedAtCn": scanned_at_cn,
         "latestSyncAt": latest_sync_at,

@@ -4034,12 +4034,14 @@
     const hitHtml = newCount > 0
       ? `<span class="sr-st-verdict hit">命中 ${newCount} 条新信号</span>`
       : `<span>扫描 ${esc(scanTime)}</span>`;
+    const totScan = res.totalScanned || 8;
+    const dynCnt = res.dynamicCount || 0;
     box.innerHTML = `
       <div class="sr-st-top">
         <span class="sr-st-state"><span class="sr-live-dot"></span>${esc(stateTxt)}</span>
         <span class="sr-st-time">${hitHtml}</span>
       </div>
-      <div class="sr-st-meta">${esc(ageTxt)}更新 · 15m ${esc(bar15)} · 8大宏观资产实时盯盘</div>
+      <div class="sr-st-meta">${esc(ageTxt)}更新 · 15m ${esc(bar15)} · 扫 ${totScan} 标的（+${dynCnt} 触发）</div>
     `;
   }
 
@@ -4072,23 +4074,39 @@
       return `<div class="srm-cell">${pills}</div>`;
     };
 
-    list.innerHTML = rows.map((row) => {
+    const renderRow = (row) => {
       const has4h = row.col4h && row.col4h.length > 0;
       const has15m = row.col15m && row.col15m.length > 0;
-      const hasSniper = has15m && row.col15m.some((x) => x.aligned);
+      const hasSniper = Boolean(row.hasSniper || (has15m && row.col15m.some((x) => x.aligned)));
       const posTxt = row.pos4h != null ? `4H ${Math.round(row.pos4h)}%` : '--';
       const empty15 = has4h ? (row.waitHint || '等 15m 信号…') : '—';
+      const grpBadge = row.pinned === false && row.group ? `<em class="srm-grp">${esc(row.group)}</em>` : '';
       return `
-        <div class="srm-row${hasSniper ? ' has-sniper' : ''}" data-sr-sym="${esc(row.symbol)}" title="点击打开 ${esc(row.symbol)} 四联图">
+        <div class="srm-row${hasSniper ? ' has-sniper' : ''}${row.pinned === false ? ' is-dynamic' : ''}" data-sr-sym="${esc(row.symbol)}" title="点击打开 ${esc(row.symbol)} 四联图">
           <div class="srm-sym">
-            <strong>${esc(row.symbol)}</strong>
+            <strong>${esc(row.symbol)}${grpBadge}</strong>
             <span>${esc(posTxt)}</span>
           </div>
           ${renderCell(row.col4h, '—', false)}
           ${renderCell(row.col15m, empty15, has4h && !has15m)}
         </div>
       `;
-    }).join('');
+    };
+
+    const pinnedRows = rows.filter((r) => r.pinned !== false);
+    const dynRows = rows.filter((r) => r.pinned === false);
+    const sniperCnt = dynRows.filter((r) => r.hasSniper).length;
+    const dynHeader = dynRows.length ? `
+      <div class="srm-divider">
+        <span>⚡ 自选池 4H 定调触发 (${dynRows.length})</span>
+        ${sniperCnt ? `<span class="srm-sniper-tag">🎯 ${sniperCnt} 橙框共振</span>` : '<span class="muted">等待 15m 对齐</span>'}
+      </div>
+    ` : `
+      <div class="srm-divider muted">
+        <span>⚡ 自选池暂无 4H 信号（有 4H 定调才出现）</span>
+      </div>
+    `;
+    list.innerHTML = pinnedRows.map(renderRow).join('') + dynHeader + dynRows.map(renderRow).join('');
     list.querySelectorAll('[data-sr-sym]').forEach((el) => {
       el.addEventListener('click', () => openZoomModal(el.dataset.srSym, 'mtf'));
     });

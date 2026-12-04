@@ -850,6 +850,21 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     gold_row = next(row for row in body["matrix"] if row["symbol"] == "GOLD")
     assert any("吞没" in item["badge"] and item.get("aligned") is True for item in gold_row["col15m"])
 
+    # 验证动态自选池规则：有 4H 信号的非核心股（NVDA）出现，无 4H 信号的非核心股（AAPL）隐藏
+    conn2 = db.connect(tmp_path / "journal.db")
+    market.save_candles(conn2, "NVDA", "4h", bars, yahoo_sym="NVDA", exchange="NMS")
+    market.save_candles(conn2, "NVDA", "15m", bars_15m, yahoo_sym="NVDA", exchange="NMS")
+    market.save_candles(conn2, "AAPL", "4h", bars[:-2], yahoo_sym="AAPL", exchange="NMS")
+    conn2.close()
+    r2 = client.get("/api/signals/radar?extended=true")
+    assert r2.status_code == 200
+    m2 = r2.json()["matrix"]
+    syms_in_matrix = [row["symbol"] for row in m2]
+    assert "NVDA" in syms_in_matrix
+    assert "AAPL" not in syms_in_matrix
+    nvda_row = next(row for row in m2 if row["symbol"] == "NVDA")
+    assert nvda_row["pinned"] is False and nvda_row["hasSniper"] is True
+
 
 def test_daily_review_hypothetical_pnl_csv_and_weekly_api(tmp_path: Path, monkeypatch) -> None:
     from datetime import datetime
