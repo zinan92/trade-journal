@@ -284,16 +284,19 @@ def _compute_vix_status(vix_data: dict[str, Any] | None) -> dict[str, Any] | Non
 
     if last_c >= 24.0 or pct60 >= 85.0:
         state = "expansion"
-        state_label = "🔥 高位恐慌 · 极端波动区"
-    elif last_c <= 14.5 or pct60 <= 15.0 or squeeze_ratio <= 0.58:
+        state_label = f"60日高位区（{pct60}% 分位）"
+    elif last_c <= 14.5 or pct60 <= 15.0:
         state = "compression"
-        state_label = "🧊 低位冰点 · 期权极便宜（变盘前兆）"
+        state_label = f"60日低位区（{pct60}% 分位 · 近5日 {squeeze_ratio}×）"
+    elif squeeze_ratio <= 0.58:
+        state = "compression"
+        state_label = f"近 5 日波动收窄（{squeeze_ratio}× · 60日 {pct60}% 分位）"
     elif last_c >= 20.0 or pct60 >= 70.0:
         state = "elevated"
-        state_label = "⚡ 偏高警戒 · 波动抬升中"
+        state_label = f"60日中偏高区（{pct60}% 分位）"
     else:
         state = "normal"
-        state_label = "🟢 常态中位 · 波动平稳"
+        state_label = f"60日中位区（{pct60}% 分位）"
 
     return {
         "price": round(last_c, 2),
@@ -518,7 +521,7 @@ def build_morning_summary(
         regime_label = "🔥 极端波动 · 大机会日"
     elif vix_state == "compression":
         regime = "squeeze"
-        regime_label = "🧊 波动率极致收窄 · 变盘前兆（期权便宜）"
+        regime_label = f"VIX 报 {vix['price']} · 近 5 日波动收窄（{vix.get('squeezeRatio')}×）" if vix else "近 5 日波动收窄"
     elif vix_state == "elevated" or t_sev == "elevated":
         regime = "elevated"
         regime_label = "⚡ 显著波动 · 重点盯盘窗口"

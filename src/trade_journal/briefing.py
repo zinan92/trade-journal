@@ -1,9 +1,12 @@
-"""每日市场早报 / Newsletter 生成器（严格遵循交易员个人四级别嵌套与 9 大赛道分化框架）。
+"""每日市场早报 / Newsletter 生成器（严格遵循个人四级别嵌套、事实优先原则、全球周线流动性背景与 8 资产附图拆解）。
 
-特点：
-- 完全基于 SQLite 实时行情、8 大宏观资产 4H/15M 信号矩阵、9 大赛道中位数与 VIX/全球宏观晴雨表生成，零虚构数字。
-- 既可在前端「📰 每日早报」直接阅读与存档按日期翻阅，也可一键复制为 Markdown 直接发布为 Daily Newsletter。
-- 同时内置「📖 交易逻辑手册（Playbook）」供前端随时核对方法论。
+核心原则：
+1. 事实优先（Facts over loose labels）：无法严格归类时直接呈现原始数字与客观位置，不强贴主观标签。
+2. 三层递进结构：
+   - 一、全球流动性背景（周线级别 · 每周更新）：美债收益率、非美主权债（日/欧债 IGOV）、美元指数（附周线图）+ 全球主要股市周线位置。
+   - 二、今日市场数据事实（VIX + 昨日美股 9 大赛道分化）。
+   - 三、8 大宏观资产结构拆解（1W 背景 + 4H 定方向 + 15M 入场点，每只内嵌实盘标注图）。
+   - 四、今日重点催化与执行底线。
 """
 from __future__ import annotations
 
@@ -11,18 +14,28 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from . import db, morning, signals
+from . import db, market, morning, mtf, signals
+
+WEEKLY_EQUITY_BENCHMARKS: list[tuple[str, str]] = [
+    ("SPX", "美股 标普500"),
+    ("NDX", "美股 纳指100"),
+    ("STOXX50", "欧洲 斯托克50"),
+    ("N225", "日本 日经225"),
+    ("KOSPI", "韩国 KOSPI"),
+    ("SSEC", "中国 上证指数"),
+    ("HSI", "香港 恒生指数"),
+]
 
 PLAYBOOK_MARKDOWN = """# 个人交易系统与赛道逻辑手册（Trading Playbook）
 
 ## 一、四级别嵌套交易逻辑（1W → 4H → 15M → 5M）
 
-1. **周线（1W）= 静态大背景（Life Background）**
-   - 标出周线最高点与最低点，定义超大 Range；看大高位还是大低位（下方/上方还剩多少空间），并判断当前是**强趋势**还是已回到**震荡行情**。
-   - **不需要每天重算**，除非价格逼近边界或出现强势突破/跌破才更新；日常只需知道周线区间百分比即可。
+1. **周线（1W）= 全球流动性 & 静态大背景（每周更新即可）**
+   - 看全球流动性：各国国债收益率（美债 `US10Y/US30Y`、日/欧主权债 `IGOV`）、美元指数 `DXY` 及全球主要股市周线位置（国债收益率走高 = 流动性偏紧；各国股市位于周线高位 = 增量流动性空间有限）。
+   - 看个股/资产大位置：标出周线最高点与最低点，定义超大 Range；不需要每天重算，直到逼近边界或出现强势突破/跌破才改写。
 
-2. **4 小时线（4H）= 主战场 Range + 定方向（Bias）**
-   - 以图表默认可见 K 线的高低点定义活跃 Range（所见即所算）。在大环境不支持超级牛市时，4H 到高位（尤其叠加周线高位）大概率向下调整。
+2. **4 小时线（4H）= 主战场 Range + 定方向（每日更新）**
+   - 以图表默认可见 K 线的高低点定义活跃 Range（所见即所算）。
    - **定方向的 3 个核心抓手**：
      - **非对称长影线回收**：区间高位/双顶留长上影线 → 偏空定调；低位/双底留长下影线 → 偏多定调。
      - **动能背离（两种）**：① **MACD 顶/底背离**；② **斜率衰减（球体运动）**——上涨第一波陡、第二波缓、第三波走平却创新高是极佳反转点；底部弧形底大概率迎来较大反弹。
@@ -35,12 +48,13 @@ PLAYBOOK_MARKDOWN = """# 个人交易系统与赛道逻辑手册（Trading Playb
 
 ---
 
-## 二、全球资本市场与板块分化逻辑
+## 二、表达与板块逻辑
 
-- **Step 1 · 全球宏观与 8 大跨资产**：`SPX / DJI / NDX / GOLD / SILVER / WTI / BTC / ETH`（4H × 15M 双列盯盘）+ 全球宏观晴雨表（美元指数 `DXY`、美债 10Y `US10Y`、美元/日元 `USDJPY`、上证、日经、韩国 KOSPI、恒生）。**BTC 专项风控**：考虑长尾风险，不做多 BTC。
-- **Step 2 · 代表性板块 / 风格 ETF**：`SMH / QQQ / BUG / IGV / XBI / XLV / UFO / URA / DRAM / EWY / SCHD`。
+- **事实优先**：当市场状态无法严格归类时，只陈述真实数字与可观察现象（例如 VIX 现报、60 日分位、近 5 日波动相对 60 日的变化），不做过度主观贴标签。
+- **Step 1 · 8 大宏观资产**：`SPX / DJI / NDX / GOLD / SILVER / WTI / BTC / ETH`（4H × 15M 双列盯盘；**BTC 专项风控**：考虑长尾风险，不做多 BTC）。
+- **Step 2 · 代表性板块 ETF**：`SMH / QQQ / BUG / IGV / XBI / XLV / UFO / URA / DRAM / EWY / SCHD`。
 - **Step 3 · 9 大细分赛道（3A–3I）**：
-  - **AI 利好**：算力芯片与设备（`3A`，纯大模型仅计 `Anthropic`）、存储 HBM 与光通信（`3B`）、能源/核电/液冷散热（`3C`）、**网络安全 & 边缘网络**（`3D`：`PANW / CRWD / NET / ZS`，Cloudflare 受益于 AI 边缘流量与安全）。
+  - **AI 利好**：算力芯片与设备（`3A`，纯大模型仅计 `Anthropic`）、存储 HBM 与光通信（`3B`）、能源/核电/液冷散热（`3C`）、**网络安全 & 边缘网络**（`3D`：`PANW / CRWD / NET / ZS`）。
   - **AI 利空对照**：传统按席位收费的 **SaaS**（`3E`：`Salesforce / Figma / Adobe / ServiceNow`，对照 AI 原生 `Palantir`）。
   - **长期前沿与防御**：商业航天（`3F`：`SpaceX / Rocket Lab / ASTS`）、AI 创新药与生命健康（`3G`：`LLY / NVO / MRNA / PFE / RXRX / TEM / SDGR / ISRG`）、科技巨头与情绪（`3H`）、红利消费防御（`3I`：`KO / PG / COST / WMT`，对照 `SCHD`）。
 """
@@ -60,24 +74,58 @@ def _fmt_px(v: float | None, unit: str = "") -> str:
     return f"{v:.2f}{unit}"
 
 
+def _weekly_context_snapshot(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
+    """读取单个标的近 78 周周线事实（现价、近 4 周涨跌、78 周区间与百分比位置）。"""
+    sym, _, label = market.normalize_symbol(symbol)
+    try:
+        w = market.get_candles(conn, sym, "1wk", force=False, allow_network=False, extended=False)
+        bars = w.get("candles") or []
+    except market.MarketError:
+        bars = []
+    if not bars:
+        return {"symbol": sym, "label": label, "available": False}
+    rng = signals.compute_visible_range(bars, window_bars=78)
+    last_c = float(bars[-1]["close"])
+    prev_c = float(bars[-2]["close"]) if len(bars) >= 2 else last_c
+    w4_c = float(bars[-5]["close"]) if len(bars) >= 5 else prev_c
+    wk1_pct = round((last_c / prev_c - 1.0) * 100.0, 2) if prev_c else 0.0
+    wk4_pct = round((last_c / w4_c - 1.0) * 100.0, 2) if w4_c else 0.0
+    return {
+        "symbol": sym,
+        "label": label,
+        "available": True,
+        "price": round(last_c, 2),
+        "wk1Pct": wk1_pct,
+        "wk4Pct": wk4_pct,
+        "low": rng.get("low"),
+        "high": rng.get("high"),
+        "posPct": rng.get("posPct"),
+        "distLowPct": rng.get("distLowPct"),
+        "distHighPct": rng.get("distHighPct"),
+    }
+
+
 def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | None = None) -> dict[str, Any]:
-    """基于实时数据库行情、9 大赛道与 8 资产 4H/15M 矩阵生成当日 Market Write-up。"""
+    """基于实时数据库行情生成严格「事实优先 + 周线流动性 + 8 资产附图拆解」的 Daily Market Write-up。"""
     today = brief_date or db.today_str()
+    now_dt = datetime.now(db.CN)
+    week_label = f"{now_dt.isocalendar().year}-W{now_dt.isocalendar().week:02d}"
+
     summary = morning.build_morning_summary(conn, force=False, allow_network=False)
     radar = signals.scan_core_signals(conn, extended=False)
 
     vix = summary.get("vix") or {}
     thermo = summary.get("thermometer") or {}
-    macro = summary.get("globalMacro") or []
     cats = summary.get("catalysts") or {}
     matrix = radar.get("matrix") or []
     by_sym = radar.get("bySymbol") or {}
 
-    # 1. 核心定调：判断今天市场是高位承压/反弹/分化/事件前蓄势
     vix_px = vix.get("price")
     vix_day = vix.get("dayPct")
+    vix_wk = vix.get("weekPct")
+    vix_p60 = vix.get("percentile60d")
+    vix_p1y = vix.get("percentile1y")
     vix_sq = vix.get("squeezeRatio")
-    vix_state = vix.get("state") or "normal"
     med_pct = thermo.get("medianPct")
     avg_pct = thermo.get("meanPct")
     up_cnt = thermo.get("upCount", 0)
@@ -85,94 +133,113 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
     tot_cnt = thermo.get("totalCount", 0)
     eq_date = thermo.get("latestDate") or today
 
-    # 统计美股指数 4H 位置与方向
-    spx_row = next((r for r in matrix if r["symbol"] == "SPX"), {})
-    ndx_row = next((r for r in matrix if r["symbol"] == "NDX"), {})
-    spx_pos = spx_row.get("pos4h")
-    ndx_pos = ndx_row.get("pos4h")
-    eq_high_press = (
-        (spx_row.get("bias4h") == "short" or ndx_row.get("bias4h") == "short")
-        and ((spx_pos or 0) >= 70 or (ndx_pos or 0) >= 70)
-    )
-    eq_low_bounce = (
-        (spx_row.get("bias4h") == "long" or ndx_row.get("bias4h") == "long")
-        and ((spx_pos or 100) <= 35 or (ndx_pos or 100) <= 35)
-    )
-
     today_events = cats.get("todayEvents") or []
     upcoming_events = cats.get("upcomingEvents") or []
 
-    if eq_high_press:
-        regime_call = "大盘处于 4H 区间高位且出现长上影/背离承压，属「高位防回撤」而非盲目追高窗口"
-    elif eq_low_bounce:
-        regime_call = "大盘在 4H 区间低位出现承接信号，优先按「低位反弹/企稳」观察 15m 同向扳机"
-    elif (med_pct or 0) >= 1.5:
-        regime_call = "美股昨日普涨偏强，但需结合 4H 位置防止高位接盘，看赛道结构分化"
-    elif (med_pct or 0) <= -1.5:
-        regime_call = "美股昨日承压普跌，关注 4H 下沿是否出现长下影回收，不见结构不接飞刀"
-    else:
-        regime_call = "大盘整体偏震荡分化，按 4H 区间边界与赛道强弱做结构性应对"
+    # 读取周线全球流动性事实
+    us10y = _weekly_context_snapshot(conn, "US10Y")
+    us30y = _weekly_context_snapshot(conn, "US30Y")
+    dxy = _weekly_context_snapshot(conn, "DXY")
+    igov = _weekly_context_snapshot(conn, "IGOV")
+    usdjpy = _weekly_context_snapshot(conn, "USDJPY")
 
+    eq_weekly = []
+    for sym, cn_name in WEEKLY_EQUITY_BENCHMARKS:
+        snap = _weekly_context_snapshot(conn, sym)
+        snap["cnName"] = cn_name
+        eq_weekly.append(snap)
+
+    # 事实标题（不夸大、不乱贴标签）
     if today_events:
         ev_titles = "、".join(e.get("title", "") for e in today_events[:2])
-        headline_tag = f"重点事件日（{ev_titles}）"
-    elif vix_state == "compression":
-        headline_tag = f"VIX {vix_px} 低波冰点蓄势"
-    elif vix_state == "expansion":
-        headline_tag = f"VIX {vix_px} 波动放大警戒"
+        headline_tag = f"{ev_titles}"
     else:
-        headline_tag = f"VIX {vix_px or '--'} 常规波动"
+        headline_tag = f"VIX {vix_px or '--'} · 美股中位数 {_fmt_pct(med_pct)}"
 
     title = f"Daily Market Write-up · {today}｜{headline_tag}"
+
+    # 统计 8 资产信号事实
+    sig_4h_syms = [r["symbol"] for r in matrix if r.get("col4h")]
+    sig_15m_syms = [r["symbol"] for r in matrix if r.get("col15m")]
     one_liner = (
+        f"VIX 报 {vix_px or '--'}（日 {_fmt_pct(vix_day)}，60 日 {vix_p60 or '--'}% 分位，近 5 日波动为 60 日均值 {vix_sq or '--'}×）；"
         f"昨日美股自选池（{eq_date}，{tot_cnt} 只）{up_cnt} 涨 / {dn_cnt} 跌，中位数 {_fmt_pct(med_pct)}；"
-        f"VIX 报 {vix_px or '--'}（日 {_fmt_pct(vix_day)}，压缩比 {vix_sq or '--'}×）。{regime_call}。"
+        f"8 大宏观资产中 {len(sig_4h_syms)} 只存在 4H 方向信号（{', '.join(sig_4h_syms) if sig_4h_syms else '无'}），"
+        f"{len(sig_15m_syms)} 只存在 15M 信号（{', '.join(sig_15m_syms) if sig_15m_syms else '暂无，等待中'}）。"
     )
 
     lines: list[str] = [
         f"# {title}",
         "",
-        f"> **更新时间（UTC+8）**：{db.now_iso().replace('T', ' ')[:19]} ｜ **行情同步**：{radar.get('latestSyncCn', '--')}（最新 15m：{radar.get('latest15mBarCn', '--')}）",
-        f"> **核心定调**：{one_liner}",
+        f"> **更新时间（UTC+8）**：{db.now_iso().replace('T', ' ')[:19]} ｜ **周线背景周期**：`{week_label}`（每周更新）｜ **4H/15M 行情同步**：{radar.get('latestSyncCn', '--')}（最新 15m：{radar.get('latest15mBarCn', '--')}）",
+        f"> **今日数据摘要（事实）**：{one_liner}",
         "",
         "---",
         "",
-        "## 一、今日市场环境（VIX + 全球宏观晴雨表）",
+        f"## 一、全球流动性背景（周线级别 · `{week_label}`，每周更新）",
         "",
-        f"- **波动率中枢（VIX）**：现报 **`{vix_px or '--'}`**（日 `{_fmt_pct(vix_day)}` · 5 日 `{_fmt_pct(vix.get('weekPct'))}` · 60 日分位 `{vix.get('percentile60d', '--')}%` · 压缩比 `{vix_sq or '--'}×`）— {vix.get('stateLabel', '常规波动')}。",
+        "> 观察逻辑：各国国债收益率持续走高（或海外国债 ETF 走低）反映流动性偏紧；主要国家股市若同步处于周线高位，说明增量流动性空间受限。",
+        "",
     ]
 
-    # 全球利率汇率 + 亚太市场
-    rates = [m for m in macro if m.get("group") == "宏观利率" and m.get("available")]
-    asia = [m for m in macro if m.get("group") == "亚太市场" and m.get("available")]
-    if rates:
-        rate_str = " · ".join(
-            f"**{m['name']}** `{_fmt_px(m['lastPrice'], m['unit'])}` (`{_fmt_pct(m['changePct'])}`)"
-            for m in rates
-        )
-        lines.append(f"- **美元与利率锚**：{rate_str}")
-    if asia:
-        asia_str = " · ".join(
-            f"**{m['name']}** `{_fmt_px(m['lastPrice'])}` (`{_fmt_pct(m['changePct'])}`)"
-            for m in asia
-        )
-        asia_down = sum(1 for m in asia if (m.get("changePct") or 0) < -0.1)
-        asia_up = sum(1 for m in asia if (m.get("changePct") or 0) > 0.1)
-        asia_tone = "亚太普跌、外围风险偏好偏谨慎" if asia_down >= 3 else ("亚太普涨、风险偏好回暖" if asia_up >= 3 else "亚太涨跌分化")
-        lines.append(f"- **亚太资本市场**：{asia_str}（{asia_tone}）。")
-
-    if thermo.get("rarityHeadline"):
+    if us10y.get("available"):
         lines.append(
-            f"- **昨日美股广度（截至 `{eq_date}`）**：自选池 `{tot_cnt}` 只 **{up_cnt} 涨 / {dn_cnt} 跌**，中位数 **`{_fmt_pct(med_pct)}`**、均值 `{_fmt_pct(avg_pct)}` — {thermo['rarityHeadline']}。"
+            f"- **美国 10 年期国债收益率（`US10Y`）**：现报 **`{us10y['price']}%`**（近 1 周 `{_fmt_pct(us10y['wk1Pct'])}` · 近 4 周 `{_fmt_pct(us10y['wk4Pct'])}`），处于近 78 周区间 `{us10y['low']}%–{us10y['high']}%` 的 **`{us10y['posPct']}%`** 位置。"
+        )
+    if us30y.get("available"):
+        lines.append(
+            f"- **美国 30 年期国债收益率（`US30Y`）**：现报 **`{us30y['price']}%`**（近 4 周 `{_fmt_pct(us30y['wk4Pct'])}`），处于近 78 周区间 `{us30y['low']}%–{us30y['high']}%` 的 **`{us30y['posPct']}%`** 位置。"
+        )
+    if igov.get("available"):
+        lines.append(
+            f"- **非美发达国家主权债（`IGOV`，重仓日本国债 + 欧洲国债）**：现报 **`{igov['price']}`**（近 1 周 `{_fmt_pct(igov['wk1Pct'])}` · 近 4 周 `{_fmt_pct(igov['wk4Pct'])}`），处于近 78 周区间 `{igov['low']}–{igov['high']}` 的 **`{igov['posPct']}%`** 位置（注：债券价格越低 = 日欧国债收益率越高）。"
+        )
+    if dxy.get("available"):
+        lines.append(
+            f"- **美元指数（`DXY`）**：现报 **`{dxy['price']}`**（近 1 周 `{_fmt_pct(dxy['wk1Pct'])}` · 近 4 周 `{_fmt_pct(dxy['wk4Pct'])}`），处于近 78 周区间 `{dxy['low']}–{dxy['high']}` 的 **`{dxy['posPct']}%`** 位置。"
+        )
+    if usdjpy.get("available"):
+        lines.append(
+            f"- **美元/日元（`USDJPY`）**：现报 **`{usdjpy['price']}`**（近 4 周 `{_fmt_pct(usdjpy['wk4Pct'])}`），处于近 78 周区间 `{usdjpy['low']}–{usdjpy['high']}` 的 **`{usdjpy['posPct']}%`** 位置。"
         )
 
+    # 内嵌 3 张周线流动性大图（美债10Y + 美元指数 + 非美主权债/日欧债）
+    lines += [
+        "",
+        "[[CHARTS:US10Y:1wk,DXY:1wk,IGOV:1wk]]",
+        "",
+        "### 全球主要股市周线位置（近 78 周背景）",
+        "",
+        "| 市场 | 现价 | 近 1 周 | 近 4 周 | 近 78 周区间 | 周线位置 % |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    high_eq_count = 0
+    for eq in eq_weekly:
+        if not eq.get("available"):
+            continue
+        if (eq.get("posPct") or 0) >= 70.0:
+            high_eq_count += 1
+        lines.append(
+            f"| **{eq['cnName']}** (`{eq['symbol']}`) | `{_fmt_px(eq['price'])}` | `{_fmt_pct(eq['wk1Pct'])}` | `{_fmt_pct(eq['wk4Pct'])}` | `{_fmt_px(eq['low'])}–{_fmt_px(eq['high'])}` | **`{eq['posPct']}%`** |"
+        )
+
+    lines.append("")
+    lines.append(
+        f"- **VIX 波动率事实**：现报 **`{vix_px or '--'}`**（日 `{_fmt_pct(vix_day)}` · 5 日 `{_fmt_pct(vix_wk)}`），处于 60 日区间 `{vix.get('low60d', '--')}–{vix.get('high60d', '--')}` 的 **`{vix_p60 or '--'}%`** 分位、1 年区间 `{vix.get('low1y', '--')}–{vix.get('high1y', '--')}` 的 **`{vix_p1y or '--'}%`** 分位；近 5 日波动为前 60 日均值的 **`{vix_sq or '--'}×`**。"
+    )
+    lines.append(
+        f"- **全球流动性事实小结**：7 个全球主要股市中有 **{high_eq_count} / {sum(1 for e in eq_weekly if e.get('available'))} 个**处于近 78 周 `70%` 以上区间；"
+        f"美债 10Y 位于周线 `{us10y.get('posPct', '--')}%`、非美主权债 `IGOV` 位于周线 `{igov.get('posPct', '--')}%`、美元指数位于周线 `{dxy.get('posPct', '--')}%`。"
+    )
+
+    # 二、8 大宏观资产结构拆解（周线背景 + 4H 定方向 + 15M 入场点，每只附图！）
     lines += [
         "",
         "---",
         "",
-        "## 二、8 大宏观资产结构拆解（1W 背景 → 4H 定方向 → 15M 入场点）",
+        "## 二、8 大宏观资产结构拆解（每日更新 · 含 4H / 15M 实盘标注图）",
         "",
-        "| 资产 | 1W 静态背景 | 4H 位置 | 4H 定方向 | 15M 入场点 | 当前动作 |",
+        "| 资产 | 周线背景 (78W) | 4H 位置 (68根) | 4H 定方向 | 15M 入场点 | 当前状态 |",
         "| :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
@@ -183,29 +250,68 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
         wk_txt = f"{wk.get('posPct', '--')}%（距底 {wk.get('distLowPct', '--')}%）" if wk.get("posPct") is not None else "--"
         pos4 = f"{row['pos4h']}%" if row.get("pos4h") is not None else "--"
         c4 = " / ".join(x["badge"] for x in (row.get("col4h") or [])) or "—"
-        c15 = " / ".join(x["badge"] for x in (row.get("col15m") or [])) or (row.get("waitHint") or "—")
-
+        c15 = " / ".join(x["badge"] for x in (row.get("col15m") or [])) or "—"
         if sym == "BTC":
-            action = "按纪律回避（不做多 BTC 长尾风险）"
+            st = "按纪律不做多（规避长尾风险）"
         elif row.get("col4h") and row.get("col15m"):
-            dir_cn = "做空" if row.get("bias4h") == "short" else "做多"
-            action = f"🎯 4H+15M 同向共振，紧止损评估{dir_cn}"
+            st = "4H+15M 同向信号已出现"
         elif row.get("col4h") and not row.get("col15m"):
-            action = f"有 4H 定调，{row.get('waitHint') or '耐心等 15m 同向影线'}"
+            st = row.get("waitHint") or "等待 15m 同向信号"
         elif not row.get("col4h") and row.get("col15m"):
-            action = "仅 15m 异动（无 4H 定调，轻看/防逆势）"
+            st = "仅 15m 信号（无 4H 定调）"
         else:
-            action = "无清晰信号，观望（Do Nothing）"
-        lines.append(f"| **{sym}** | {wk_txt} | {pos4} | {c4} | {c15} | {action} |")
+            st = "暂无信号，等待中"
+        lines.append(f"| **{sym}** | {wk_txt} | {pos4} | {c4} | {c15} | {st} |")
 
-    # 三、昨日美股 9 大赛道分化（核心 AI 利好 vs SaaS 利空对照）
+    lines.append("")
+    ordered_matrix = sorted(
+        matrix,
+        key=lambda r: (
+            0 if (r.get("col4h") and r.get("col15m")) else (1 if r.get("col4h") else (2 if r.get("col15m") else 3)),
+            matrix.index(r),
+        ),
+    )
+    for row in ordered_matrix:
+        sym = row["symbol"]
+        info = by_sym.get(sym) or {}
+        wk = info.get("wkBg") or {}
+        r4 = info.get("range4h") or {}
+        col4 = row.get("col4h") or []
+        col15 = row.get("col15m") or []
+
+        dir_tag = "暂无 4H 信号"
+        if col4:
+            dir_word = "偏空定调" if row.get("bias4h") == "short" else "偏多定调"
+            dir_tag = f"4H {dir_word}（{' + '.join(x['badge'] for x in col4)}）"
+        entry_tag = "暂无 15M 入场信号，当前等待中"
+        if col15:
+            entry_tag = f"15M 已出现：{' + '.join(x['badge'] + ' @ ' + x['timeCn'] for x in col15)}"
+
+        lines.append(f"### {sym}（{row.get('label', sym)}）— {dir_tag}")
+        lines.append(
+            f"- **周线背景**：近 78 周区间 `{wk.get('low', '--')}–{wk.get('high', '--')}`，当前位于 **`{wk.get('posPct', '--')}%`**（距底 `{wk.get('distLowPct', '--')}%` / 距顶 `{wk.get('distHighPct', '--')}%`）。"
+        )
+        lines.append(
+            f"- **4H 区间与定方向**：近 68 根区间 `{r4.get('low', '--')}–{r4.get('high', '--')}`，当前 **`{r4.get('posPct', '--')}%`**；{dir_tag}。"
+        )
+        if sym == "BTC":
+            lines.append(f"- **15M 状态与风控**：{entry_tag}；按既定纪律不做多 BTC（规避长尾风险）。")
+        else:
+            lines.append(f"- **15M 入场点状态**：{entry_tag}。")
+
+        chart_spec = f"{sym}:4h,{sym}:15m" if col15 else f"{sym}:4h"
+        lines.append("")
+        lines.append(f"[[CHARTS:{chart_spec}]]")
+        lines.append("")
+
+    # 三、美股内部赛道轮动（只看题材强弱，不展开个股）
     groups = sorted(thermo.get("groupStats") or [], key=lambda g: float(g.get("medianPct") or 0), reverse=True)
     lines += [
-        "",
         "---",
         "",
-        f"## 三、昨日美股 9 大赛道轮动与 AI 产业链分化（截至 `{eq_date}`）",
+        f"## 三、美股赛道轮动（哪些题材在上、哪些在下 · 截至 `{eq_date}`）",
         "",
+        f"- **美股整体广度（`{tot_cnt}` 只赛道样本）**：**{up_cnt} 涨 / {dn_cnt} 跌**，中位数 **`{_fmt_pct(med_pct)}`**，均值 `{_fmt_pct(avg_pct)}`（近 1 年 252 个交易日排位前 `{thermo.get('extremePctRank', '--')}%`）。",
     ]
     if groups:
         g_by_id = {g["id"]: g for g in groups}
@@ -214,16 +320,21 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
         if cyber and saas:
             spread = round(float(cyber["medianPct"]) - float(saas["medianPct"]), 2)
             lines.append(
-                f"- **核心主线验证（网安/边缘 vs 传统 SaaS）**：`{cyber.get('shortTitle', '3D 网安')}` 中位数 **`{_fmt_pct(cyber['medianPct'])}`** vs `{saas.get('shortTitle', '3E SaaS')}` 中位数 **`{_fmt_pct(saas['medianPct'])}`**（强弱差 **`{spread:+.2f}%`**）。"
+                f"- **核心主线对照（网安/边缘 vs 传统 SaaS）**：`{cyber.get('shortTitle', '3D 网安')}` 中位数 **`{_fmt_pct(cyber['medianPct'])}`** vs `{saas.get('shortTitle', '3E SaaS')}` 中位数 **`{_fmt_pct(saas['medianPct'])}`**（强弱差 **`{spread:+.2f}%`**）。"
             )
-        top_g = groups[0]
-        bot_g = groups[-1]
-        lines.append(
-            f"- **领涨 / 领跌赛道**：最强 **`{top_g.get('shortTitle', top_g['title'])}`** (`{_fmt_pct(top_g['medianPct'])}`，{top_g['upCount']}涨/{top_g['downCount']}跌) ｜ 最弱 **`{bot_g.get('shortTitle', bot_g['title'])}`** (`{_fmt_pct(bot_g['medianPct'])}`，{bot_g['upCount']}涨/{bot_g['downCount']}跌)。"
-        )
+        up_themes = [g for g in groups if float(g.get("medianPct") or 0) > 0.1]
+        dn_themes = [g for g in groups if float(g.get("medianPct") or 0) < -0.1]
+        if up_themes:
+            lines.append(
+                "- **向上的题材**：" + "、".join(f"**{g.get('shortTitle', g['title'])}** (`{_fmt_pct(g['medianPct'])}`)" for g in up_themes) + "。"
+            )
+        if dn_themes:
+            lines.append(
+                "- **向下的题材**：" + "、".join(f"**{g.get('shortTitle', g['title'])}** (`{_fmt_pct(g['medianPct'])}`)" for g in reversed(dn_themes)) + "。"
+            )
         lines += [
             "",
-            "| 排名 | 赛道 | 昨日中位数 | 涨 / 跌家数 |",
+            "| 排名 | 赛道 | 昨日中位数 | 涨 / 跌 |",
             "| :--- | :--- | :--- | :--- |",
         ]
         for idx, g in enumerate(groups, start=1):
@@ -231,29 +342,18 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
                 f"| {idx} | **{g.get('shortTitle', g['title'])}** | `{_fmt_pct(g['medianPct'])}` | {g['upCount']} 涨 / {g['downCount']} 跌 |"
             )
 
-        gainers = thermo.get("topGainers") or []
-        losers = thermo.get("topLosers") or []
-        if gainers or losers:
-            g_txt = "、".join(f"`{m['symbol']}` {_fmt_pct(m['pct'])}" for m in gainers[:4])
-            l_txt = "、".join(f"`{m['symbol']}` {_fmt_pct(m['pct'])}" for m in losers[:4])
-            lines.append("")
-            lines.append(f"- **个股极端波动**：领涨 {g_txt} ｜ 领跌 {l_txt}。")
-
-    # 四、今日重点催化与风控纪律
+    # 四、今日重点催化与执行底线
     lines += [
-        "",
         "---",
         "",
-        "## 四、今日重磅催化与交易纪律",
+        "## 四、今日重磅事件与执行底线",
         "",
     ]
     if today_events:
         for ev in today_events:
-            lines.append(
-                f"- **🔥 今日重磅：{ev.get('title')}**（`{ev.get('time_label', '')}`）— {ev.get('note', '')}"
-            )
+            lines.append(f"- **今日事件：{ev.get('title')}**（`{ev.get('time_label', '')}`）— {ev.get('note', '')}")
     else:
-        lines.append("- 今日常规美股交易日（`22:30–05:00 UTC+8`），无重大日内宏观数据公布。")
+        lines.append("- 今日为常规美股交易日（`22:30–05:00 UTC+8`），无重大日内宏观数据。")
 
     if upcoming_events:
         near = [e for e in upcoming_events if (e.get("daysAway") or 99) <= 10][:3]
@@ -262,11 +362,11 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
                 f"`{e.get('event_date')}`（{e.get('countdown')}）{e.get('title')}"
                 for e in near
             )
-            lines.append(f"- **未来 10 天关键节点**：{near_txt}。")
+            lines.append(f"- **未来 10 天关键日程**：{near_txt}。")
 
-    lines += [
-        "- **执行底线**：4H 没定方向不逆势硬做，15m 没出同向长影线/清晰形态不提前猜顶底；单笔止盈止损锚定 **1%–2%** 节奏；重磅数据公布前不裸扛重仓。",
-    ]
+    lines.append(
+        "- **执行底线**：4H 无方向不逆势强做；15m 无同向长影线/清晰形态保持等待；止盈止损锚定 1%–2% 节奏；重磅数据公布前不裸扛重仓。"
+    )
 
     markdown = "\n".join(lines).strip() + "\n"
     return {
@@ -275,6 +375,61 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
         "summary": one_liner,
         "markdown": markdown,
     }
+
+
+def build_briefing_charts_bundle(conn: sqlite3.Connection, specs: list[str], extended: bool = False) -> dict[str, Any]:
+    """一次批量返回早报内嵌图表所需的 K 线、区间高低线、有效长影线/背离标注与 15m 计划位。"""
+    out: dict[str, Any] = {}
+    seen: set[str] = set()
+    for raw in specs[:28]:
+        token = raw.strip()
+        if not token or ":" not in token or token in seen:
+            continue
+        seen.add(token)
+        sym_raw, iv = token.split(":", 1)
+        sym, _, label = market.normalize_symbol(sym_raw)
+        iv = iv.strip().lower()
+        if iv not in ("1wk", "1d", "4h", "15m", "5m"):
+            continue
+        try:
+            data = market.get_candles(conn, sym, iv, force=False, allow_network=False, extended=extended)
+            bars = data.get("candles") or []
+        except market.MarketError:
+            bars = []
+            data = {}
+        bars = bars[-260:] if len(bars) > 260 else bars
+        win_n = 78 if iv == "1wk" else signals.VISIBLE_RANGE_BARS
+        rng = signals.compute_visible_range(bars, window_bars=win_n) if bars else {}
+        wicks = []
+        fade = None
+        plan = None
+        if iv == "4h" and bars:
+            wicks = signals.detect_wick_rejections(bars, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=12)[-3:]
+            fade = signals.detect_momentum_fade(bars, window_bars=signals.VISIBLE_RANGE_BARS, min_slope_1=0.10)
+        elif iv == "15m" and bars:
+            # 沿用 4H 方向过滤 15m 标注，保持与主屏/矩阵 100% 一致
+            sig_info = signals.analyze_symbol_signals(conn, sym, extended=extended)
+            wicks = (sig_info.get("wicks15m") or [])[-3:]
+            f15 = sig_info.get("fade15m")
+            if f15 and (sig_info.get("bias4h") is None or f15["bias"] == sig_info["bias4h"]):
+                fade = f15
+            m = mtf.build_mtf_analysis(conn, sym, side="auto", extended=extended)
+            plan = m.get("plan")
+
+        out[token] = {
+            "key": token,
+            "symbol": sym,
+            "label": label,
+            "interval": iv,
+            "lastPrice": data.get("lastPrice"),
+            "changePct": data.get("changePct"),
+            "candles": bars,
+            "range": rng,
+            "wicks": wicks,
+            "fade": fade,
+            "plan": plan,
+        }
+    return {"ok": True, "charts": out}
 
 
 def get_or_create_briefing(
@@ -287,10 +442,8 @@ def get_or_create_briefing(
     today = db.today_str()
     row = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (target,)).fetchone()
     if row and not regenerate:
-        # 如果是历史日期，或者已被用户手动编辑过，直接返回存档
         if target != today or int(row["edited_by_user"] or 0) == 1:
             return dict(row)
-        # 如果是今天的自动生成版且 15 分钟内更新过，直接返回缓存；否则用最新行情自动刷新
         try:
             age_sec = (datetime.now(db.CN) - datetime.fromisoformat(row["updated_at"])).total_seconds()
             if age_sec < 900:
@@ -328,11 +481,10 @@ def save_briefing(conn: sqlite3.Connection, brief_date: str, title: str, markdow
     now = db.now_iso()
     clean_title = (title or f"Daily Market Write-up · {brief_date}").strip()
     clean_md = (markdown or "").strip()
-    # 取第一段非标题行作摘要
     summary = ""
     for ln in clean_md.splitlines():
         s = ln.strip().lstrip(">").strip()
-        if s and not s.startswith("#") and not s.startswith("|") and not s.startswith("---"):
+        if s and not s.startswith("#") and not s.startswith("|") and not s.startswith("---") and not s.startswith("[["):
             summary = s[:180]
             break
     conn.execute(

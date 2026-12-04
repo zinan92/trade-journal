@@ -2040,3 +2040,29 @@ body.readonly-mode .art-title {
   background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: 13px;
   line-height: 1.65; resize: vertical;
 }
+.bf-chart-grid {
+  display: grid; gap: 12px; margin: 10px 0 18px;
+}
+.bf-chart-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
+.bf-chart-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.bf-chart-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+  .bf-chart-grid.cols-2, .bf-chart-grid.cols-3 { grid-template-columns: 1fr; }
+}
+.bf-chart-card {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg);
+  overflow: hidden; display: flex; flex-direction: column; min-width: 0;
+}
+.bf-chart-head {
+  padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--surface-2);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+}
+.bf-chart-title {
+  display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono);
+  font-size: 12px; font-weight: 700; color: var(--ink); cursor: pointer;
+}
+.bf-chart-title:hover { text-decoration: underline; }
+.bf-chart-sub { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.bf-chart-acts { display: inline-flex; align-items: center; gap: 5px; }
+.bf-chart-canvas { width: 100%; height: 270px; }
+.bf-chart-grid.cols-3 .bf-chart-canvas { height: 225px; }

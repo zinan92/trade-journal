@@ -582,7 +582,7 @@ def build_catalyst_outlook(
             reasons.append(f"VIX 抬升至 {vix_price}（60 日 {vix_p60:.0f}% 分位），盘中弹性显著放大")
         elif vix_state == "compression":
             score += 18
-            reasons.append(f"VIX 压至冰点 {vix_price}（压缩比 {vix.get('squeezeRatio')}×），低波蓄势易触发变盘突破")
+            reasons.append(f"VIX 报 {vix_price}（60 日 {vix_p60:.0f}% 分位），近 5 日波动收窄至 60 日均值的 {vix.get('squeezeRatio')}×")
 
     if thermometer and thermometer.get("totalCount"):
         sev = thermometer.get("severity")

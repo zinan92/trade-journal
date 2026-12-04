@@ -259,6 +259,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "playbook": briefing.PLAYBOOK_MARKDOWN,
         }
 
+    @app.get("/api/briefings/charts")
+    def api_briefings_charts(specs: str = "", extended: bool = False) -> dict[str, Any]:
+        """批量返回早报内嵌图表数据（1W 流动性 / 4H 定方向 / 15M 入场点标注）。"""
+        spec_list = [x.strip() for x in specs.split(",") if x.strip()]
+        return briefing.build_briefing_charts_bundle(conn, spec_list, extended=extended)
+
     @app.get("/api/briefings/{brief_date}")
     def api_briefing_get(brief_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
         allow_regen = bool(regenerate and (request is None or auth.is_admin_request(request)))

@@ -112,6 +112,7 @@
   let zoomCandles = [];
   let zoomPriceLines = [];
   let mtfCharts = [];
+  let briefingCharts = [];
 
   const $ = (id) => document.getElementById(id);
 
@@ -257,6 +258,12 @@
     mtfCharts.forEach((item) => {
       try {
         item.chart.applyOptions(chartThemeOpts(11));
+        rethemeSeries(item.series);
+      } catch {}
+    });
+    briefingCharts.forEach((item) => {
+      try {
+        item.chart.applyOptions(chartThemeOpts(10));
         rethemeSeries(item.series);
       } catch {}
     });
@@ -2526,6 +2533,13 @@
     });
   }
 
+  function destroyBriefingCharts() {
+    briefingCharts.forEach((item) => {
+      try { item.chart.remove(); } catch {}
+    });
+    briefingCharts = [];
+  }
+
   // ---------- Daily Market Write-up / Newsletter & Playbook ----------
   function renderSimpleMarkdown(md) {
     const src = String(md || '').replace(/\r\n/g, '\n');
@@ -2539,6 +2553,29 @@
       const ln = lines[i];
       const tr = ln.trim();
       if (!tr) { i += 1; continue; }
+      const cm = tr.match(/^\[\[CHARTS:([^\]]+)\]\]$/);
+      if (cm) {
+        const specs = cm[1].split(',').map((x) => x.trim()).filter(Boolean);
+        const colCls = specs.length >= 3 ? 'cols-3' : (specs.length === 2 ? 'cols-2' : 'cols-1');
+        const cards = specs.map((sp) => {
+          const [sym, iv] = sp.split(':');
+          return `
+            <div class="bf-chart-card" data-bf-spec="${esc(sp)}">
+              <div class="bf-chart-head">
+                <span class="bf-chart-title" data-zsym="${esc(sym)}" title="点击打开 ${esc(sym)} 四联图">${esc(sym)} · ${esc((iv || '').toUpperCase())}</span>
+                <span class="bf-chart-sub" data-bf-sub="${esc(sp)}">加载中…</span>
+                <span class="bf-chart-acts">
+                  <button class="btn xs" type="button" data-bf-shot="${esc(sp)}" title="保存当前标注图为 PNG（方便发 Newsletter）">📷 存图</button>
+                </span>
+              </div>
+              <div class="bf-chart-canvas" data-bf-canvas="${esc(sp)}"></div>
+            </div>
+          `;
+        }).join('');
+        out.push(`<div class="bf-chart-grid ${colCls}">${cards}</div>`);
+        i += 1;
+        continue;
+      }
       if (tr === '---' || tr === '***') { out.push('<hr>'); i += 1; continue; }
       if (tr.startsWith('### ')) { out.push(`<h3>${inlineFmt(tr.slice(4))}</h3>`); i += 1; continue; }
       if (tr.startsWith('## ')) { out.push(`<h2>${inlineFmt(tr.slice(3))}</h2>`); i += 1; continue; }
@@ -2626,11 +2663,167 @@
     $('bfReader').classList.toggle('hidden', S.briefingEditing && canWrite);
     $('bfEditorWrap').classList.toggle('hidden', !(S.briefingEditing && canWrite));
     if (S.briefingEditing && canWrite) {
+      destroyBriefingCharts();
       $('bfTitleIn').value = cur?.title || '';
       $('bfMarkdownIn').value = md;
     } else {
+      destroyBriefingCharts();
       $('bfReader').innerHTML = renderSimpleMarkdown(md);
+      mountBriefingCharts();
     }
+  }
+
+  async function mountBriefingCharts() {
+    const reader = $('bfReader');
+    if (!reader) return;
+    const nodes = [...reader.querySelectorAll('[data-bf-spec]')];
+    if (!nodes.length) return;
+    const specs = [...new Set(nodes.map((n) => n.dataset.bfSpec).filter(Boolean))];
+    reader.querySelectorAll('[data-zsym]').forEach((el) => {
+      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
+    });
+    try {
+      const res = await api('GET', `/api/briefings/charts?specs=${encodeURIComponent(specs.join(','))}&extended=${S.morningExt ? 'true' : 'false'}`);
+      const map = res.charts || {};
+      nodes.forEach((card) => {
+        const sp = card.dataset.bfSpec;
+        const item = map[sp];
+        const canvasEl = card.querySelector(`[data-bf-canvas="${CSS.escape(sp)}"]`);
+        const subEl = card.querySelector(`[data-bf-sub="${CSS.escape(sp)}"]`);
+        if (!canvasEl || !item || !(item.candles || []).length) {
+          if (subEl) subEl.textContent = '暂无缓存';
+          return;
+        }
+        const bars = item.candles;
+        const iv = item.interval;
+        const isIntraday = iv !== '1wk' && iv !== '1d';
+        const rng = item.range || {};
+        const pct = item.changePct;
+        const pctStr = pct != null ? `${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%` : '';
+        if (subEl) {
+          const posStr = rng.posPct != null ? `区间 ${rng.posPct}%` : '';
+          subEl.textContent = `${fmtPrice(item.lastPrice)} ${pctStr} · ${posStr}`.trim();
+        }
+        const th = chartThemeOpts(10);
+        const rightPad = iv === '15m' ? 20 : (iv === '4h' ? 14 : 10);
+        const chart = LightweightCharts.createChart(canvasEl, {
+          width: canvasEl.clientWidth || 420,
+          height: Math.max(210, (canvasEl.clientHeight || 270) - 2),
+          layout: th.layout,
+          grid: th.grid,
+          crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+          rightPriceScale: {
+            borderColor: th.rightPriceScale.borderColor,
+            borderVisible: true,
+            autoScale: true,
+            scaleMargins: { top: 0.06, bottom: 0.07 },
+          },
+          timeScale: {
+            borderColor: th.timeScale.borderColor,
+            borderVisible: true,
+            timeVisible: isIntraday,
+            secondsVisible: false,
+            rightOffset: rightPad,
+            tickMarkFormatter: (t, type) => fmtUtc8Tick(t, type, isIntraday),
+          },
+          ...utc8ChartOpts(isIntraday),
+          ...FULL_CHART_INTERACTION,
+        });
+        const seriesExtra = {};
+        if (iv === '15m' && item.plan) {
+          const pVals = [item.plan.sl, item.plan.entry, item.plan.tp1];
+          seriesExtra.autoscaleInfoProvider = (orig) => {
+            const r = orig();
+            if (!r || !r.priceRange) return r;
+            return {
+              priceRange: {
+                minValue: Math.min(r.priceRange.minValue, ...pVals),
+                maxValue: Math.max(r.priceRange.maxValue, ...pVals),
+              },
+              margins: r.margins,
+            };
+          };
+        }
+        const series = addMainPriceSeries(chart, bars, seriesExtra);
+
+        EMA_LINES.forEach((cfg) => {
+          const pts = calcEma(bars, cfg.period);
+          if (!pts.length) return;
+          const ls = chart.addLineSeries({
+            color: cfg.color,
+            lineWidth: cfg.width,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          });
+          ls.setData(pts);
+        });
+
+        const barTimes = new Set(bars.map((b) => b.time));
+        const markers = [];
+        if ((iv === '1wk' || iv === '4h') && rng.high != null && rng.low != null) {
+          const hiLbl = iv === '1wk' ? '周高' : '4H高';
+          const loLbl = iv === '1wk' ? '周低' : '4H低';
+          series.createPriceLine({
+            price: rng.high, color: '#dc2626', lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true,
+            title: `${hiLbl} ${fmtPrice(rng.high)}`,
+          });
+          series.createPriceLine({
+            price: rng.low, color: '#16a34a', lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true,
+            title: `${loLbl} ${fmtPrice(rng.low)}`,
+          });
+        }
+        if (iv === '15m' && item.plan) {
+          const pl = item.plan;
+          series.createPriceLine({ price: pl.entry, color: '#2563eb', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `Entry ${fmtPrice(pl.entry)}` });
+          series.createPriceLine({ price: pl.sl, color: '#dc2626', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `SL ${pl.slPct}%` });
+          series.createPriceLine({ price: pl.tp1, color: '#16a34a', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `TP1 ${pl.tp1Pct > 0 ? '+' : ''}${pl.tp1Pct}%` });
+        }
+        (item.wicks || []).forEach((w) => {
+          if (!barTimes.has(w.time)) return;
+          const isShort = w.bias === 'short';
+          markers.push({
+            time: w.time,
+            position: isShort ? 'aboveBar' : 'belowBar',
+            color: isShort ? '#ea580c' : '#0d9488',
+            shape: isShort ? 'arrowDown' : 'arrowUp',
+            text: isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`,
+          });
+        });
+        if (item.fade && barTimes.has(item.fade.time)) {
+          markers.push({
+            time: item.fade.time,
+            position: item.fade.bias === 'short' ? 'aboveBar' : 'belowBar',
+            color: '#9333ea',
+            shape: 'circle',
+            text: item.fade.label,
+          });
+        }
+        if (markers.length) {
+          markers.sort((a, b) => a.time - b.time);
+          series.setMarkers(markers);
+        }
+        const defVis = iv === '1wk' ? 78 : (iv === '4h' ? 72 : 84);
+        resetChartAxes(chart, bars.length, defVis, rightPad);
+        briefingCharts.push({ chart, series, spec: sp });
+
+        const shotBtn = card.querySelector(`[data-bf-shot="${CSS.escape(sp)}"]`);
+        shotBtn?.addEventListener('click', () => {
+          try {
+            const shot = chart.takeScreenshot();
+            const link = document.createElement('a');
+            link.download = `${item.symbol}_${iv}_${S.briefingDate || 'chart'}.png`;
+            link.href = shot.toDataURL('image/png');
+            link.click();
+            toast(`已保存 ${item.symbol} ${iv.toUpperCase()} 标注图 ✓`);
+          } catch {
+            toast('截图保存失败');
+          }
+        });
+      });
+    } catch {}
   }
 
   async function loadBriefingIndex() {
@@ -3002,10 +3195,11 @@
       renderBriefingView();
     });
     $('btnBriefingCopy')?.addEventListener('click', async () => {
-      const md = S.briefingMode === 'playbook'
+      const rawMd = S.briefingMode === 'playbook'
         ? S.briefingPlaybook
         : (S.briefingEditing ? $('bfMarkdownIn').value : (S.briefingCurrent?.markdown || ''));
-      if (!md) return;
+      if (!rawMd) return;
+      const md = rawMd.replace(/^\[\[CHARTS:([^\]]+)\]\]$/gm, (_, g) => `> [配图：${g.split(',').map((x) => x.trim().replace(':', ' ').toUpperCase()).join(' / ')}]`);
       try {
         await navigator.clipboard.writeText(md);
         toast('已复制完整 Markdown，可直接粘贴发 Newsletter ✓');
