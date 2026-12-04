@@ -83,6 +83,7 @@
     zoomInterval: 'mtf',
     zoomSide: 'auto',
     mtfShowMacd: false,
+    chartStyle: localStorage.getItem('tj_chart_style') === 'line' ? 'line' : 'candle',
     alertsEnabled: true,
     activeAlerts: [],
     lastSyncedAt: null,
@@ -139,6 +140,93 @@
     };
   }
 
+  function lineSeriesColor() {
+    return isDarkTheme() ? '#38bdf8' : '#1d4ed8';
+  }
+
+  function addMainPriceSeries(chart, bars, extraOpts = {}) {
+    if (S.chartStyle === 'line') {
+      const s = chart.addLineSeries({
+        color: lineSeriesColor(),
+        lineWidth: 2,
+        crosshairMarkerVisible: true,
+        ...extraOpts,
+      });
+      s.setData((bars || []).map((b) => ({ time: b.time, value: b.close })));
+      return s;
+    }
+    const s = chart.addCandlestickSeries(candleThemeOpts(extraOpts));
+    s.setData(bars || []);
+    return s;
+  }
+
+  function utc8Parts(t) {
+    if (t && typeof t === 'object' && 'year' in t) {
+      return { y: t.year, mo: t.month, d: t.day, hh: 0, mm: 0, isBizDay: true };
+    }
+    const dt = new Date((Number(t) + 8 * 3600) * 1000);
+    return {
+      y: dt.getUTCFullYear(),
+      mo: dt.getUTCMonth() + 1,
+      d: dt.getUTCDate(),
+      hh: dt.getUTCHours(),
+      mm: dt.getUTCMinutes(),
+      isBizDay: false,
+    };
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function fmtUtc8Crosshair(t, isIntraday = true) {
+    const p = utc8Parts(t);
+    if (p.isBizDay || !isIntraday) return `${p.y}-${pad2(p.mo)}-${pad2(p.d)}`;
+    return `${pad2(p.mo)}-${pad2(p.d)} ${pad2(p.hh)}:${pad2(p.mm)} UTC+8`;
+  }
+
+  function fmtUtc8Tick(t, tickMarkType, isIntraday = true) {
+    const p = utc8Parts(t);
+    if (tickMarkType === 0) return String(p.y);
+    if (tickMarkType === 1) return `${p.y}-${pad2(p.mo)}`;
+    if (!isIntraday) return `${pad2(p.mo)}-${pad2(p.d)}`;
+    if (tickMarkType === 2) {
+      return (p.hh === 0 && p.mm === 0)
+        ? `${pad2(p.mo)}-${pad2(p.d)}`
+        : `${pad2(p.mo)}-${pad2(p.d)} ${pad2(p.hh)}:${pad2(p.mm)}`;
+    }
+    return `${pad2(p.hh)}:${pad2(p.mm)}`;
+  }
+
+  function utc8ChartOpts(isIntraday = true) {
+    return {
+      localization: {
+        timeFormatter: (t) => fmtUtc8Crosshair(t, isIntraday),
+      },
+    };
+  }
+
+  function syncChartStyleButtons() {
+    document.querySelectorAll('#morningStyleSeg [data-cstyle], #zoomStyleSeg [data-cstyle]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.cstyle === S.chartStyle);
+    });
+  }
+
+  function setChartStyle(style) {
+    const next = style === 'line' ? 'line' : 'candle';
+    if (S.chartStyle === next) return;
+    S.chartStyle = next;
+    try { localStorage.setItem('tj_chart_style', next); } catch {}
+    syncChartStyleButtons();
+    if (S.morningChartsCache[morningCacheKey()]) {
+      renderMorningSections(S.morningChartsCache[morningCacheKey()]);
+    }
+    if (S.zoomSymbol && !$('zoomModal').classList.contains('hidden')) {
+      if (S.zoomInterval === 'mtf') renderMtfModal(S.zoomSymbol, S.zoomSide);
+      else openZoomModal(S.zoomSymbol, S.zoomInterval);
+    }
+  }
+
   function applyTheme(mode) {
     const dark = mode === 'dark';
     if (dark) document.documentElement.dataset.theme = 'dark';
@@ -148,16 +236,22 @@
     if (btn) btn.textContent = dark ? '☀ 浅色' : '🌙 深色';
 
     const upFill = dark ? '#161b22' : '#ffffff';
+    const lineClr = dark ? '#38bdf8' : '#1d4ed8';
+    const rethemeSeries = (s) => {
+      if (!s) return;
+      if (S.chartStyle === 'line') s.applyOptions({ color: lineClr });
+      else s.applyOptions({ upColor: upFill });
+    };
     morningChartInstances.forEach((item) => {
       try {
         item.chart.applyOptions(chartThemeOpts(10));
-        if (item.series) item.series.applyOptions({ upColor: upFill });
+        rethemeSeries(item.series);
       } catch {}
     });
     mtfCharts.forEach((item) => {
       try {
         item.chart.applyOptions(chartThemeOpts(11));
-        if (item.series) item.series.applyOptions({ upColor: upFill });
+        rethemeSeries(item.series);
       } catch {}
     });
     inlineThumbCharts.forEach((item) => {
@@ -173,7 +267,7 @@
     if (zoomChart) {
       try {
         zoomChart.applyOptions(chartThemeOpts(11));
-        if (zoomCandleSeries) zoomCandleSeries.applyOptions({ upColor: upFill });
+        rethemeSeries(zoomCandleSeries);
       } catch {}
     }
   }
@@ -1267,11 +1361,12 @@
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 3,
+        tickMarkFormatter: (t, type) => fmtUtc8Tick(t, type, isIntraday),
       },
+      ...utc8ChartOpts(isIntraday),
       ...FULL_CHART_INTERACTION,
     });
-    const cs = c.addCandlestickSeries(candleThemeOpts({ priceLineVisible: false }));
-    cs.setData(bars);
+    const cs = addMainPriceSeries(c, bars, { priceLineVisible: false });
     if (S.morningEma) {
       EMA_LINES.forEach((cfg) => {
         const pts = calcEma(bars, cfg.period);
@@ -1725,6 +1820,7 @@
             borderColor: th.rightPriceScale.borderColor,
             borderVisible: true,
             autoScale: true,
+            minimumWidth: 74,
             scaleMargins: { top: 0.05, bottom: 0.06 },
           },
           timeScale: {
@@ -1733,15 +1829,17 @@
             timeVisible: isIntraday,
             secondsVisible: false,
             rightOffset: rightPad,
+            tickMarkFormatter: (t, type) => fmtUtc8Tick(t, type, isIntraday),
           },
+          ...utc8ChartOpts(isIntraday),
           ...FULL_CHART_INTERACTION,
         });
-        const seriesOpts = candleThemeOpts();
+        const seriesExtra = {};
         if ((iv === '15m' || iv === '5m') && plan) {
           const planVals = iv === '15m'
             ? [plan.sl, plan.entry, plan.tp1, plan.tp2]
             : [plan.sl, plan.entry, plan.tp1];
-          seriesOpts.autoscaleInfoProvider = (original) => {
+          seriesExtra.autoscaleInfoProvider = (original) => {
             const res = original();
             if (!res || !res.priceRange) return res;
             return {
@@ -1753,8 +1851,7 @@
             };
           };
         }
-        const series = chart.addCandlestickSeries(seriesOpts);
-        series.setData(bars);
+        const series = addMainPriceSeries(chart, bars, seriesExtra);
 
         EMA_LINES.forEach((cfg) => {
           const pts = calcEma(bars, cfg.period);
@@ -1897,40 +1994,70 @@
         resetChartAxes(chart, bars.length, defaultVisible, rightPad);
         mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible, rightPad });
 
-        // 可选同步 MACD 副图（仅当点击顶栏 MACD 开关打开时渲染）
+        // 可选同步 MACD 副图（与主图 1:1 时间轴逻辑区间锁死，右侧留白与 K 线终点精确对齐）
         if (S.mtfShowMacd && (iv === '4h' || iv === '15m')) {
           const mEl = $(`mtfMacd_${iv}`);
           const mData = f.macd || [];
           if (mEl && mData.length) {
+            const mByTime = new Map(mData.map((p) => [p.time, p]));
+            const histAligned = bars.map((b) => {
+              const p = mByTime.get(b.time);
+              if (!p) return { time: b.time };
+              return {
+                time: b.time,
+                value: p.hist,
+                color: p.hist >= 0 ? 'rgba(34,197,94,0.72)' : 'rgba(239,68,68,0.72)',
+              };
+            });
+            const difAligned = bars.map((b) => {
+              const p = mByTime.get(b.time);
+              return p ? { time: b.time, value: p.dif } : { time: b.time };
+            });
+            const deaAligned = bars.map((b) => {
+              const p = mByTime.get(b.time);
+              return p ? { time: b.time, value: p.dea } : { time: b.time };
+            });
+
             const mChart = LightweightCharts.createChart(mEl, {
-              width: mEl.clientWidth || 640,
-              height: 78,
+              width: mEl.clientWidth || 700,
+              height: mEl.clientHeight || 136,
               layout: th.layout,
               grid: th.grid,
-              rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
-              timeScale: { borderColor: th.timeScale.borderColor, borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: rightPad },
+              crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+              rightPriceScale: {
+                borderColor: th.rightPriceScale.borderColor,
+                borderVisible: true,
+                autoScale: true,
+                minimumWidth: 74,
+                scaleMargins: { top: 0.08, bottom: 0.08 },
+              },
+              timeScale: {
+                borderColor: th.timeScale.borderColor,
+                borderVisible: true,
+                timeVisible: true,
+                secondsVisible: false,
+                rightOffset: rightPad,
+                tickMarkFormatter: (t, type) => fmtUtc8Tick(t, type, true),
+              },
+              ...utc8ChartOpts(true),
               handleScroll: false,
               handleScale: false,
             });
             const hSeries = mChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
-            hSeries.setData(mData.map((p) => ({
-              time: p.time,
-              value: p.hist,
-              color: p.hist >= 0 ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)',
-            })));
-            const difS = mChart.addLineSeries({ color: '#3b82f6', lineWidth: 1.2, priceLineVisible: false, lastValueVisible: false });
-            difS.setData(mData.map((p) => ({ time: p.time, value: p.dif })));
-            const deaS = mChart.addLineSeries({ color: '#f59e0b', lineWidth: 1.2, priceLineVisible: false, lastValueVisible: false });
-            deaS.setData(mData.map((p) => ({ time: p.time, value: p.dea })));
-            const syncRange = () => {
-              const lr = chart.timeScale().getVisibleRange();
-              if (lr) {
-                try { mChart.timeScale().setVisibleRange(lr); } catch {}
+            hSeries.setData(histAligned);
+            const difS = mChart.addLineSeries({ color: '#3b82f6', lineWidth: 1.6, priceLineVisible: false, lastValueVisible: false });
+            difS.setData(difAligned);
+            const deaS = mChart.addLineSeries({ color: '#f59e0b', lineWidth: 1.6, priceLineVisible: false, lastValueVisible: false });
+            deaS.setData(deaAligned);
+            const syncLogical = (lr) => {
+              const range = lr || chart.timeScale().getVisibleLogicalRange();
+              if (range) {
+                try { mChart.timeScale().setVisibleLogicalRange(range); } catch {}
               }
             };
-            chart.timeScale().subscribeVisibleTimeRangeChange(syncRange);
-            syncRange();
-            mtfCharts.push({ chart: mChart, series: null, count: mData.length, visible: defaultVisible });
+            chart.timeScale().subscribeVisibleLogicalRangeChange(syncLogical);
+            syncLogical();
+            mtfCharts.push({ chart: mChart, series: null, count: bars.length, visible: defaultVisible, rightPad, isMacd: true });
           }
         }
       });
@@ -1993,13 +2120,25 @@
         layout: th.layout,
         grid: th.grid,
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: th.rightPriceScale.borderColor, borderVisible: true, autoScale: true },
-        timeScale: { borderColor: th.timeScale.borderColor, borderVisible: true, timeVisible: isIntraday, secondsVisible: false, rightOffset: 4 },
+        rightPriceScale: {
+          borderColor: th.rightPriceScale.borderColor,
+          borderVisible: true,
+          autoScale: true,
+          scaleMargins: { top: 0.06, bottom: 0.07 },
+        },
+        timeScale: {
+          borderColor: th.timeScale.borderColor,
+          borderVisible: true,
+          timeVisible: isIntraday,
+          secondsVisible: false,
+          rightOffset: 14,
+          tickMarkFormatter: (t, type) => fmtUtc8Tick(t, type, isIntraday),
+        },
+        ...utc8ChartOpts(isIntraday),
         ...FULL_CHART_INTERACTION,
       });
-      zoomCandleSeries = zoomChart.addCandlestickSeries(candleThemeOpts());
       const bars = data.candles || [];
-      zoomCandleSeries.setData(bars);
+      zoomCandleSeries = addMainPriceSeries(zoomChart, bars);
       zoomEmaSeriesList = [];
       EMA_LINES.forEach((cfg) => {
         const pts = calcEma(bars, cfg.period);
@@ -2040,7 +2179,7 @@
           toast(`打点失败：${e.message}`);
         }
       });
-      resetChartAxes(zoomChart, bars.length, 100);
+      resetChartAxes(zoomChart, bars.length, 100, 14);
     } catch (e) {
       el.innerHTML = `<div class="mc-empty">加载 ${esc(symbol)} (${esc(mode)}) 失败：${esc(e.message)}</div>`;
     }
@@ -2676,6 +2815,10 @@
         renderMorningSections(S.morningChartsCache[morningCacheKey()]);
       }
     });
+    document.querySelectorAll('#morningStyleSeg [data-cstyle], #zoomStyleSeg [data-cstyle]').forEach((b) => {
+      b.addEventListener('click', () => setChartStyle(b.dataset.cstyle));
+    });
+    syncChartStyleButtons();
     document.querySelectorAll('#morningExtSeg [data-mext]').forEach((b) => {
       b.addEventListener('click', () => {
         const wantExt = b.dataset.mext === 'true';
