@@ -533,13 +533,17 @@ class PdfExportUnavailableError(RuntimeError):
     """Raised when server-side WeasyPrint is not installed."""
 
 
-def _pdf_safe_url_fetcher(url: str, timeout: int = 5, ssl_context: Any = None) -> dict[str, Any]:
-    """仅允许内联 base64 图片，完全阻断外链与本地文件读取。"""
-    import weasyprint  # type: ignore
+def _build_safe_url_fetcher(weasyprint_mod: Any) -> Any:
+    """仅允许 data: URI 内联图片，完全阻断 http/https/file 协议请求。"""
+    if hasattr(weasyprint_mod, "URLFetcher"):
+        return weasyprint_mod.URLFetcher(allowed_protocols={"data"})
 
-    if isinstance(url, str) and re.match(r"^data:image/(png|jpeg|jpg|webp);base64,", url):
-        return weasyprint.default_url_fetcher(url, timeout=timeout, ssl_context=ssl_context)
-    raise ValueError("Blocked non-data-image URL during PDF rendering")
+    def _legacy_fetcher(url: str, timeout: int = 5, ssl_context: Any = None) -> dict[str, Any]:
+        if isinstance(url, str) and re.match(r"^data:image/(png|jpeg|jpg|webp);base64,", url):
+            return weasyprint_mod.default_url_fetcher(url, timeout=timeout, ssl_context=ssl_context)
+        raise ValueError("Blocked non-data-image URL during PDF rendering")
+
+    return _legacy_fetcher
 
 
 def render_briefing_pdf(
@@ -736,4 +740,4 @@ def render_briefing_pdf(
 {cleaned}
 </body>
 </html>"""
-    return weasyprint.HTML(string=doc_html, url_fetcher=_pdf_safe_url_fetcher).write_pdf()
+    return weasyprint.HTML(string=doc_html, url_fetcher=_build_safe_url_fetcher(weasyprint)).write_pdf()
