@@ -1286,7 +1286,7 @@
     const fmtPx = (v, unit) => {
       if (v == null) return '--';
       const n = Number(v);
-      const s = n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 1 }) : n.toFixed(2);
+      const s = n >= 1000 ? Math.round(n).toLocaleString('en-US') : n.toFixed(2);
       return `${s}${unit || ''}`;
     };
     const shortNames = {
