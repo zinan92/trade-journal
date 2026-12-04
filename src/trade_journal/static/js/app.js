@@ -1202,7 +1202,7 @@
     const vixCard = v ? `
       <div class="thermo-card vix-dark ${esc(v.state)}" data-zsym="VIX" style="cursor:pointer">
         <div class="tc-head">
-          <span class="tc-label">VIX 恐慌指数中枢</span>
+          <span class="tc-label">VIX 波动中枢</span>
           <span class="vh-state">${esc(v.stateLabel)}</span>
         </div>
         <div class="tc-nums-row">
@@ -1211,6 +1211,7 @@
             <span class="${v.dayPct >= 0 ? 'sc-dn' : 'sc-up'}">日 ${fmtSign(v.dayPct)}</span>
             <span class="muted">5日 ${fmtSign(v.weekPct)}</span>
           </div>
+          <button class="vix-coach-cta" data-open-coach="1" type="button">${showCoachCta ? coachCtaLabel : '🔥 问波动教练 ›'}</button>
         </div>
         <div class="vh-bar-wrap">
           <div class="vh-labels"><span>低位 ${v.low60d}</span><span>60日 ${v.percentile60d}% · 1年 ${v.percentile1y}%</span><span>高位 ${v.high60d}</span></div>
@@ -1220,40 +1221,45 @@
           <span>1年区间 ${v.low1y} – ${v.high1y}</span>
           <span>压缩比 ${v.squeezeRatio}×</span>
         </div>
-        <button class="vix-coach-cta" data-open-coach="1" type="button">${showCoachCta ? coachCtaLabel : '🔥 盘前问波动教练 ›'}</button>
       </div>
     ` : `<div class="thermo-card vix-dark"><div class="tc-label">VIX 暂无数据</div></div>`;
 
+    const secExpanded = !!S.thermoSectorsOpen;
     $('thermoGrid').innerHTML = `
       <div class="thermo-card ${t.severity === 'extreme' ? 'extreme' : ''}">
         <div class="tc-head">
           <span class="tc-label">昨日自选股票池（${t.totalCount || 0} 只 · ${esc(t.latestDate || '--')}）</span>
-          <span class="muted">${t.upCount || 0} 涨 / ${t.downCount || 0} 跌</span>
+          <span class="tc-head-right">
+            <span class="muted">${t.upCount || 0} 涨 / ${t.downCount || 0} 跌</span>
+            <span class="rarity-pill ${esc(t.severity || 'normal')}" title="按中位数涨跌幅：过去 1 年仅 ${t.extremeDaysInYear ?? '--'} / ${t.tradingDaysInYear || 252} 天达到此幅度（前 ${t.extremePctRank ?? '--'}%）">${sevLabel} · 1年前${t.extremePctRank ?? '--'}%</span>
+          </span>
         </div>
         <div class="tc-nums-row">
-          <div>
-            <div class="muted" style="font-size:11px">35 只中位数涨跌</div>
-            <div class="tc-big ${med >= 0 ? 'up' : 'dn'}">${fmtSign(med)}</div>
-          </div>
+          <div class="tc-big ${med >= 0 ? 'up' : 'dn'}">${fmtSign(med)}</div>
           <div class="tc-sub-stat">
-            <span class="muted">平均涨跌</span>
-            <strong class="${avg >= 0 ? 'sc-up' : 'sc-dn'}">${fmtSign(avg)}</strong>
+            <span class="muted">中位数 · 均值 <strong class="${avg >= 0 ? 'sc-up' : 'sc-dn'}">${fmtSign(avg)}</strong></span>
+            <span class="muted">1年排位 ${t.extremeDaysInYear ?? '--'}/${t.tradingDaysInYear || 252} 天</span>
           </div>
+          <button id="btnToggleThermoSectors" class="btn xs tc-sec-toggle" type="button">${secExpanded ? '收起 9 赛道 ▴' : '9 赛道分布 ▾'}</button>
         </div>
         <div class="breadth-bar">
           <div class="bb-up" style="width:${upW}%"></div>
           <div class="bb-flat" style="width:${flatW}%"></div>
         </div>
-        <div class="tc-rank-line ${esc(t.severity || 'normal')}">
-          <span>按 35 只中位数涨跌幅：过去 1 年仅 <strong>${t.extremeDaysInYear ?? '--'} / ${t.tradingDaysInYear || 252} 天</strong> 达到此幅度（前 ${t.extremePctRank ?? '--'}%）</span>
-          <span class="rarity-pill ${esc(t.severity || 'normal')}">${sevLabel}</span>
-        </div>
-        <div class="tc-group-pills">${groupPills}</div>
         <div class="tc-movers">${moversHtml}</div>
+        <div id="tcGroupPillsWrap" class="tc-group-pills${secExpanded ? '' : ' hidden'}">${groupPills}</div>
       </div>
 
       ${vixCard}
     `;
+
+    $('btnToggleThermoSectors')?.addEventListener('click', () => {
+      S.thermoSectorsOpen = !S.thermoSectorsOpen;
+      const wrap = $('tcGroupPillsWrap');
+      wrap?.classList.toggle('hidden', !S.thermoSectorsOpen);
+      const btn = $('btnToggleThermoSectors');
+      if (btn) btn.textContent = S.thermoSectorsOpen ? '收起 9 赛道 ▴' : '9 赛道分布 ▾';
+    });
 
     $('thermoGrid').querySelectorAll('[data-open-coach]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
@@ -1283,6 +1289,10 @@
       const s = n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 1 }) : n.toFixed(2);
       return `${s}${unit || ''}`;
     };
+    const shortNames = {
+      DXY: 'DXY', US2Y: '2Y', US10Y: '10Y', USDJPY: '日元',
+      SSEC: '上证', N225: '日经', KOSPI: '韩国', HSI: '恒生',
+    };
     const parts = [];
     let lastGroup = '';
     items.forEach((m) => {
@@ -1293,15 +1303,16 @@
       const pct = m.changePct;
       const cls = pct != null ? (pct >= 0 ? 'up' : 'dn') : '';
       const pctTxt = pct != null ? `${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%` : '--';
+      const labelTxt = shortNames[m.symbol] || m.name;
       parts.push(`
         <span class="gm-pill" data-zsym="${esc(m.symbol)}" title="点击打开 ${esc(m.name)} (${esc(m.symbol)}) 四联图">
-          <span class="gm-name">${esc(m.name)}</span>
+          <span class="gm-name">${esc(labelTxt)}</span>
           <span class="gm-px">${esc(fmtPx(m.lastPrice, m.unit))}</span>
           <span class="gm-chg ${cls}">${esc(pctTxt)}</span>
         </span>
       `);
     });
-    box.innerHTML = `<span class="gm-label">🌍 全球宏观</span>${parts.join('')}`;
+    box.innerHTML = `<span class="gm-label">🌍 宏观</span>${parts.join('')}`;
     box.classList.remove('hidden');
     box.querySelectorAll('[data-zsym]').forEach((el) => {
       el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
@@ -1320,7 +1331,10 @@
     const sess = cat.session || {};
     const todayEvs = cat.todayEvents || [];
     const upcoming = cat.upcomingEvents || [];
-    const timeline = [...todayEvs, ...upcoming].slice(0, 8);
+    const allTimeline = [...todayEvs, ...upcoming].slice(0, 8);
+    const expanded = !!S.catalystExpanded;
+    const timeline = expanded ? allTimeline : allTimeline.slice(0, 4);
+    const hiddenCount = Math.max(0, allTimeline.length - 4);
 
     const reasonsHtml = (bm.reasons || []).map((r) => `<li>${esc(r)}</li>`).join('');
     const timelineHtml = timeline.length ? timeline.map((ev) => {
@@ -1337,29 +1351,32 @@
           <div class="cr-ev-meta">${esc(ev.time_label || ev.categoryLabel || '')}${ev.symbol ? ` · ${esc(ev.symbol)}` : ''}</div>
         </div>
       `;
-    }).join('') : `<div class="muted" style="font-size:12.5px">未来 30 天暂无高影响催化事件</div>`;
+    }).join('') : `<div class="muted" style="font-size:12px">未来 30 天暂无高影响催化事件</div>`;
 
     box.className = `catalyst-radar level-${esc(bm.level || 'low')}`;
     box.innerHTML = `
       <div class="cr-head">
         <div class="cr-head-left">
           <span class="cr-badge level-${esc(bm.level || 'low')}">${esc(bm.badge || '🟢 常规波动日')}</span>
-          <span class="cr-score" title="综合 VIX 分位、自选股广度极端度、假日半天盘与当日/临近催化计算">大波动指数 <strong>${bm.score ?? '--'}</strong>/100</span>
+          <span class="cr-score" title="综合 VIX 分位、自选股广度极端度、假日半天盘与当日/临近催化计算">大波动 <strong>${bm.score ?? '--'}</strong>/100</span>
           <span class="cr-session kind-${esc(sess.kind || 'regular')}">${esc(sess.label || '')}</span>
         </div>
         <div class="cr-head-acts">
-          <button id="btnCrOpenCal" class="btn xs" type="button">📅 完整事件日历 / 添加提醒 ›</button>
+          ${(hiddenCount > 0 || reasonsHtml) ? `<button id="btnCrToggleMore" class="btn xs" type="button">${expanded ? '收起详情 ▴' : `展开详情${hiddenCount > 0 ? ` (+${hiddenCount} 事件)` : ''} ▾`}</button>` : ''}
+          <button id="btnCrOpenCal" class="btn xs" type="button">📅 完整日历 ›</button>
         </div>
       </div>
-      <div class="cr-headline">${esc(bm.headline || '')}</div>
-      ${reasonsHtml ? `<ul class="cr-reasons">${reasonsHtml}</ul>` : ''}
-      <div class="cr-strip-label">
-        <span>📌 今日 &amp; 近期重点关注（FOMC · 非农/CPI · 核心财报 · 假日/四巫日）</span>
-        <span class="muted">点击带标的卡片可直接看 K 线</span>
+      <div id="crDetailDrawer" class="cr-detail-drawer${expanded ? '' : ' hidden'}">
+        <div class="cr-headline">${esc(bm.headline || '')}</div>
+        ${reasonsHtml ? `<ul class="cr-reasons">${reasonsHtml}</ul>` : ''}
       </div>
       <div class="cr-timeline">${timelineHtml}</div>
     `;
 
+    $('btnCrToggleMore')?.addEventListener('click', () => {
+      S.catalystExpanded = !S.catalystExpanded;
+      renderCatalystRadar();
+    });
     $('btnCrOpenCal')?.addEventListener('click', () => {
       S.selectedCalDate = S.today;
       switchView('rules');
