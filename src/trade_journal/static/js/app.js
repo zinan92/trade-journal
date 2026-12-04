@@ -2540,12 +2540,51 @@
     briefingCharts = [];
   }
 
+  function applySemanticHighlights(html) {
+    let out = html;
+    const tightTerms = [
+      '全球同步收紧（Synchronized Tightening）',
+      '偏紧缩（Tightening）',
+      '全球流动性紧缩',
+      '同步收紧',
+      '流动性收紧',
+      '有条件 Risk-Off',
+      'Risk-Off',
+      '偏空定调',
+      '加息 25bp',
+      '长期下跌',
+      '持续失血',
+    ];
+    const easeTerms = [
+      '全球流动性宽松',
+      '偏放松（Easing）',
+      '流动性宽松',
+      'Risk-On',
+      '偏多定调',
+      '降息 25bp',
+      '强势吸金',
+      '高度一致 Consistent',
+    ];
+    const warnTerms = [
+      '切忌情绪化追高',
+      '不做多 BTC',
+      '等待 15M 空信号',
+      '等待 15M 多信号',
+    ];
+    tightTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-tight">${t}</span>`); });
+    easeTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-ease">${t}</span>`); });
+    warnTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-warn">${t}</span>`); });
+    return out;
+  }
+
   // ---------- Daily Market Write-up / Newsletter & Playbook ----------
   function renderSimpleMarkdown(md) {
     const src = String(md || '').replace(/\r\n/g, '\n');
-    const inlineFmt = (s) => esc(s)
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    const inlineFmt = (s) => applySemanticHighlights(
+      esc(s)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    );
     const lines = src.split('\n');
     const out = [];
     let i = 0;
@@ -2569,6 +2608,7 @@
                 </span>
               </div>
               <div class="bf-chart-canvas" data-bf-canvas="${esc(sp)}"></div>
+              <img class="bf-print-img" data-bf-print="${esc(sp)}" alt="${esc(sym)} ${esc(iv || '')}">
             </div>
           `;
         }).join('');
@@ -2604,7 +2644,15 @@
       if (/^[-*]\s+/.test(tr)) {
         const items = [];
         while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
-          items.push(`<li>${inlineFmt(lines[i].trim().replace(/^[-*]\s+/, ''))}</li>`);
+          const rawItem = lines[i].trim().replace(/^[-*]\s+/, '');
+          const isCallout = /^\*\*(大方向结论|核心结论|跨资产资金流向结论|盘面检验|执行底线|结论)/.test(rawItem);
+          let cls = '';
+          if (isCallout) {
+            const isTight = /收紧|紧缩|Risk-Off|偏空/.test(rawItem);
+            const isEase = /宽松|放松|Risk-On|偏多/.test(rawItem) && !isTight;
+            cls = ` class="bf-callout${isTight ? ' tone-tight' : (isEase ? ' tone-ease' : '')}"`;
+          }
+          items.push(`<li${cls}>${inlineFmt(rawItem)}</li>`);
           i += 1;
         }
         out.push(`<ul>${items.join('')}</ul>`);
@@ -2705,10 +2753,10 @@
           subEl.textContent = `${fmtPrice(item.lastPrice)} ${pctStr} · ${posStr}`.trim();
         }
         const th = chartThemeOpts(10);
-        const rightPad = iv === '15m' ? 20 : (iv === '4h' ? 14 : 10);
+        const rightPad = iv === '15m' ? 22 : (iv === '4h' ? 20 : 12);
         const chart = LightweightCharts.createChart(canvasEl, {
           width: canvasEl.clientWidth || 420,
-          height: Math.max(210, (canvasEl.clientHeight || 270) - 2),
+          height: Math.max(220, (canvasEl.clientHeight || 304) - 6),
           layout: th.layout,
           grid: th.grid,
           crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -2716,7 +2764,7 @@
             borderColor: th.rightPriceScale.borderColor,
             borderVisible: true,
             autoScale: true,
-            scaleMargins: { top: 0.06, bottom: 0.07 },
+            scaleMargins: { top: 0.11, bottom: 0.11 },
           },
           timeScale: {
             borderColor: th.timeScale.borderColor,
@@ -2755,6 +2803,8 @@
             priceLineVisible: false,
             lastValueVisible: false,
             crosshairMarkerVisible: false,
+            // 不让远端 EMA200 拉歪纵轴，保证 K 线始终居中填满 75%–80% 高度
+            autoscaleInfoProvider: () => null,
           });
           ls.setData(pts);
         });
@@ -2805,9 +2855,9 @@
           markers.sort((a, b) => a.time - b.time);
           series.setMarkers(markers);
         }
-        const defVis = iv === '1wk' ? 78 : (iv === '4h' ? 72 : 84);
+        const defVis = iv === '1wk' ? 78 : (iv === '4h' ? 115 : 88);
         resetChartAxes(chart, bars.length, defVis, rightPad);
-        briefingCharts.push({ chart, series, spec: sp });
+        briefingCharts.push({ chart, series, spec: sp, card });
 
         const shotBtn = card.querySelector(`[data-bf-shot="${CSS.escape(sp)}"]`);
         shotBtn?.addEventListener('click', () => {
@@ -3189,6 +3239,27 @@
     $('lightbox').addEventListener('click', () => $('lightbox').classList.add('hidden'));
 
     // Daily Briefing / Newsletter events
+    $('btnBriefingPdf')?.addEventListener('click', () => {
+      if (S.briefingEditing) {
+        S.briefingEditing = false;
+        renderBriefingView();
+      }
+      // 先将所有实盘 Canvas 图表烘焙为高分 PNG，保证打印/保存 PDF 零丢图
+      briefingCharts.forEach((it) => {
+        try {
+          const img = it.card?.querySelector(`[data-bf-print="${CSS.escape(it.spec)}"]`);
+          if (img) img.src = it.chart.takeScreenshot().toDataURL('image/png');
+        } catch {}
+      });
+      const prevTitle = document.title;
+      document.title = S.briefingMode === 'playbook'
+        ? 'Trading-Playbook'
+        : `Daily-Market-Writeup-${S.briefingDate || S.today}`;
+      setTimeout(() => {
+        window.print();
+        setTimeout(() => { document.title = prevTitle; }, 600);
+      }, 120);
+    });
     $('btnShowPlaybook')?.addEventListener('click', () => {
       S.briefingMode = 'playbook';
       S.briefingEditing = false;

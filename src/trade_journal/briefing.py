@@ -273,44 +273,43 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
         lines.append(f"| **{sym}** | {wk_txt} | {pos4} | {c4} | {c15} | {st} |")
 
     lines.append("")
-    ordered_matrix = sorted(
-        matrix,
-        key=lambda r: (
-            0 if (r.get("col4h") and r.get("col15m")) else (1 if r.get("col4h") else (2 if r.get("col15m") else 3)),
-            matrix.index(r),
-        ),
-    )
-    for row in ordered_matrix:
-        sym = row["symbol"]
-        info = by_sym.get(sym) or {}
-        wk = info.get("wkBg") or {}
-        r4 = info.get("range4h") or {}
-        col4 = row.get("col4h") or []
-        col15 = row.get("col15m") or []
-
-        dir_tag = "暂无 4H 信号"
-        if col4:
-            dir_word = "偏空定调" if row.get("bias4h") == "short" else "偏多定调"
-            dir_tag = f"4H {dir_word}（{' + '.join(x['badge'] for x in col4)}）"
-        entry_tag = "暂无 15M 入场信号，当前等待中"
-        if col15:
-            entry_tag = f"15M 已出现：{' + '.join(x['badge'] + ' @ ' + x['timeCn'] for x in col15)}"
-
-        lines.append(f"### {sym}（{row.get('label', sym)}）— {dir_tag}")
-        lines.append(
-            f"- **周线背景**：近 78 周区间 `{wk.get('low', '--')}–{wk.get('high', '--')}`，当前位于 **`{wk.get('posPct', '--')}%`**（距底 `{wk.get('distLowPct', '--')}%` / 距顶 `{wk.get('distHighPct', '--')}%`）。"
-        )
-        lines.append(
-            f"- **4H 区间与定方向**：近 68 根区间 `{r4.get('low', '--')}–{r4.get('high', '--')}`，当前 **`{r4.get('posPct', '--')}%`**；{dir_tag}。"
-        )
-        if sym == "BTC":
-            lines.append(f"- **15M 状态与风控**：{entry_tag}；按既定纪律不做多 BTC（规避长尾风险）。")
-        else:
-            lines.append(f"- **15M 入场点状态**：{entry_tag}。")
-
-        chart_spec = f"{sym}:4h,{sym}:15m" if col15 else f"{sym}:4h"
+    # 按 4 组双列并排展示 8 大宏观资产 4H 标注图（视觉比例舒服、不拉成长条；若某资产触发 15m 同向信号则单独附上 15m 图）
+    chart_groups = [
+        ("美股核心指数（SPX & NDX）", ["SPX", "NDX"]),
+        ("贵金属（GOLD & SILVER）", ["GOLD", "SILVER"]),
+        ("道指 & 原油（DJI & WTI）", ["DJI", "WTI"]),
+        ("加密资产（BTC & ETH）", ["BTC", "ETH"]),
+    ]
+    row_by_sym = {r["symbol"]: r for r in matrix}
+    for grp_title, grp_syms in chart_groups:
+        lines.append(f"### {grp_title}")
+        specs_4h = []
+        specs_15m = []
+        for sym in grp_syms:
+            row = row_by_sym.get(sym)
+            if not row:
+                continue
+            info = by_sym.get(sym) or {}
+            wk = info.get("wkBg") or {}
+            r4 = info.get("range4h") or {}
+            col4 = row.get("col4h") or []
+            col15 = row.get("col15m") or []
+            dir_tag = "暂无 4H 信号"
+            if col4:
+                dir_word = "偏空定调" if row.get("bias4h") == "short" else "偏多定调"
+                dir_tag = f"4H {dir_word}（{' + '.join(x['badge'] for x in col4)}）"
+            entry_tag = "等待 15M 信号" if col4 and not col15 else ("暂无 15M 信号" if not col15 else f"15M 已出：{' + '.join(x['badge'] for x in col15)}")
+            extra = " · 按纪律不做多 BTC" if sym == "BTC" else ""
+            lines.append(
+                f"- **{sym}**：周线 `{wk.get('posPct', '--')}%` · 4H `{r4.get('posPct', '--')}%` · {dir_tag} · {entry_tag}{extra}。"
+            )
+            specs_4h.append(f"{sym}:4h")
+            if col15:
+                specs_15m.append(f"{sym}:15m")
         lines.append("")
-        lines.append(f"[[CHARTS:{chart_spec}]]")
+        lines.append(f"[[CHARTS:{','.join(specs_4h)}]]")
+        if specs_15m:
+            lines.append(f"[[CHARTS:{','.join(specs_15m)}]]")
         lines.append("")
 
     # 三、美股内部赛道轮动（只看题材强弱，不展开个股）
