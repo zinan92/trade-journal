@@ -2540,41 +2540,45 @@
     briefingCharts = [];
   }
 
+  const SEMANTIC_HL_MAP = new Map([
+    ['全球同步收紧（Synchronized Tightening）', 'hl-tight'],
+    ['偏紧缩（Tightening）', 'hl-tight'],
+    ['全球流动性紧缩', 'hl-tight'],
+    ['同步收紧', 'hl-tight'],
+    ['流动性收紧', 'hl-tight'],
+    ['有条件 Risk-Off', 'hl-tight'],
+    ['Risk-Off', 'hl-tight'],
+    ['偏空定调', 'hl-tight'],
+    ['加息 25bp', 'hl-tight'],
+    ['长期下跌', 'hl-tight'],
+    ['持续失血', 'hl-tight'],
+    ['全球流动性宽松', 'hl-ease'],
+    ['偏放松（Easing）', 'hl-ease'],
+    ['流动性宽松', 'hl-ease'],
+    ['Risk-On', 'hl-ease'],
+    ['偏多定调', 'hl-ease'],
+    ['降息 25bp', 'hl-ease'],
+    ['强势吸金', 'hl-ease'],
+    ['高度一致 Consistent', 'hl-ease'],
+    ['切忌情绪化追高', 'hl-warn'],
+    ['不做多 BTC', 'hl-warn'],
+    ['等待 15M 空信号', 'hl-warn'],
+    ['等待 15M 多信号', 'hl-warn'],
+  ]);
+  const SEMANTIC_HL_RE = new RegExp(
+    [...SEMANTIC_HL_MAP.keys()]
+      .sort((a, b) => b.length - a.length)
+      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|'),
+    'g',
+  );
+
   function applySemanticHighlights(html) {
-    let out = html;
-    const tightTerms = [
-      '全球同步收紧（Synchronized Tightening）',
-      '偏紧缩（Tightening）',
-      '全球流动性紧缩',
-      '同步收紧',
-      '流动性收紧',
-      '有条件 Risk-Off',
-      'Risk-Off',
-      '偏空定调',
-      '加息 25bp',
-      '长期下跌',
-      '持续失血',
-    ];
-    const easeTerms = [
-      '全球流动性宽松',
-      '偏放松（Easing）',
-      '流动性宽松',
-      'Risk-On',
-      '偏多定调',
-      '降息 25bp',
-      '强势吸金',
-      '高度一致 Consistent',
-    ];
-    const warnTerms = [
-      '切忌情绪化追高',
-      '不做多 BTC',
-      '等待 15M 空信号',
-      '等待 15M 多信号',
-    ];
-    tightTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-tight">${t}</span>`); });
-    easeTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-ease">${t}</span>`); });
-    warnTerms.forEach((t) => { out = out.replaceAll(t, `<span class="hl-warn">${t}</span>`); });
-    return out;
+    // 仅替换 HTML 标签之外的纯文本段，单次最长优先匹配，避免嵌套 span
+    return String(html || '').split(/(<[^>]+>)/g).map((seg) => {
+      if (!seg || seg.startsWith('<')) return seg;
+      return seg.replace(SEMANTIC_HL_RE, (m) => `<span class="${SEMANTIC_HL_MAP.get(m)}">${m}</span>`);
+    }).join('');
   }
 
   // ---------- Daily Market Write-up / Newsletter & Playbook ----------
@@ -2756,7 +2760,7 @@
         const rightPad = iv === '15m' ? 22 : (iv === '4h' ? 20 : 12);
         const chart = LightweightCharts.createChart(canvasEl, {
           width: canvasEl.clientWidth || 420,
-          height: Math.max(220, (canvasEl.clientHeight || 304) - 6),
+          height: canvasEl.clientHeight || 296,
           layout: th.layout,
           grid: th.grid,
           crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
