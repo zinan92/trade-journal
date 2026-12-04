@@ -908,6 +908,16 @@ def test_daily_review_hypothetical_pnl_csv_and_weekly_api(tmp_path: Path, monkey
     assert rwk.json()["week"] == "2026-W49"
     assert rwk.json()["stats"]["overall"]["total"] >= 1
 
+    # 验证单标的持仓互斥逻辑：前 1 笔未平仓前来的新信号标记为 ignored 且不计入 overall / netR
+    sample_rows = [
+        {"symbol": "GOLD", "signal_cat": "15M长影线", "outcome": "win", "pnl_r": 2.0, "pnl_pct": 1.0, "aligned_4h": 1, "exec_status": "executed"},
+        {"symbol": "GOLD", "signal_cat": "15M吞没", "outcome": "win", "pnl_r": 2.0, "pnl_pct": 1.0, "aligned_4h": 1, "exec_status": "ignored_same"},
+    ]
+    st = review.compute_ledger_stats(sample_rows)
+    assert st["overall"]["total"] == 1
+    assert st["overall"]["netR"] == 2.0
+    assert st["ignoredCount"] == 1
+
 
 
 

@@ -347,12 +347,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return review.build_review_charts_bundle(conn, target, spec_list)
 
     @app.get("/api/reviews/export-csv")
-    def api_reviews_export_csv(review_date: str = "", week: str = "") -> Response:
-        """导出 Excel 兼容的 UTF-8 BOM CSV（支持单日或整周 Hypothetical P&L 台账）。"""
+    def api_reviews_export_csv(review_date: str = "", week: str = "", include_ignored: bool = False) -> Response:
+        """导出 Excel 兼容的 UTF-8 BOM CSV（默认导出真实单仓不重叠台账）。"""
         fname, raw = review.export_signals_csv(
             conn,
             review_date=review_date.strip() or None,
             week_key=week.strip() or None,
+            include_ignored=bool(include_ignored),
         )
         return Response(
             content=raw,

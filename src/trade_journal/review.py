@@ -114,7 +114,8 @@ def scan_day_hypothetical_signals(
         if len(b15) < 40:
             continue
 
-        seen_keys: set[tuple[str, str, int]] = set()
+        seen_keys: set[tuple[str, int]] = set()
+        sym_rows: list[dict[str, Any]] = []
         for i in range(40, len(b15)):
             bar = b15[i]
             bar_ts = int(bar["time"])
@@ -153,20 +154,40 @@ def scan_day_hypothetical_signals(
                 now_ts=close_ts,
             )
 
-            cands: list[tuple[str, str, int, str, float, float, float]] = []
+            # 同一点（同一根 15M 收盘 + 同方向）多信号自动合并为 1 笔共振仓位，绝不重复开 2 仓
+            by_dir: dict[str, list[tuple[str, int, str, float, float]]] = {}
             for w in w15:
-                cands.append(("15M长影线", w["bias"], int(w["time"]), w["label"], float(w["high"]), float(w["low"]), float(bar["close"])))
+                by_dir.setdefault(w["bias"], []).append(("15M长影线", int(w["time"]), w["label"], float(w["high"]), float(w["low"])))
             for e in e15:
-                if not any(c[2] == int(e["time"]) and c[1] == e["bias"] for c in cands):
-                    cands.append(("15M吞没", e["bias"], int(e["time"]), e["label"], float(e["high"]), float(e["low"]), float(bar["close"])))
+                by_dir.setdefault(e["bias"], []).append(("15M吞没", int(e["time"]), e["label"], float(e["high"]), float(e["low"])))
             if f15 and (bias4 is None or f15["bias"] == bias4):
-                cands.append(("15M背离", f15["bias"], int(f15["time"]), f15["label"], float(bar["high"]), float(bar["low"]), float(bar["close"])))
+                # 仅当该背离点是首次被确认（未在更早 K 线记录过同向该背离）时并入当前柱
+                fade_key = (f"fade:{f15['bias']}", int(f15["time"]))
+                if fade_key not in seen_keys:
+                    seen_keys.add(fade_key)
+                    by_dir.setdefault(f15["bias"], []).append(("15M背离", bar_ts, f15["label"], float(bar["high"]), float(bar["low"])))
 
-            for sig_cat, direction, sig_ts, lbl, sh, sl_px, entry in cands:
-                uk = (sig_cat, direction, sig_ts)
-                if uk in seen_keys:
+            for direction, items in by_dir.items():
+                bar_key = (direction, bar_ts)
+                if bar_key in seen_keys:
                     continue
-                seen_keys.add(uk)
+                seen_keys.add(bar_key)
+
+                cats = []
+                lbls = []
+                for c_name, _, c_lbl, _, _ in items:
+                    if c_name not in cats:
+                        cats.append(c_name)
+                    if c_lbl not in lbls:
+                        lbls.append(c_lbl)
+                sig_cat = "双信号共振" if len(cats) >= 2 else cats[0]
+                lbl = " + ".join(lbls)
+                # 极值优先取长影线/吞没对应的结构针尖（若多信号重合则取最外侧极值以防止损过窄）
+                sh = max(it[3] for it in items)
+                sl_px = min(it[4] for it in items)
+                entry = float(bar["close"])
+                sig_ts = bar_ts
+
                 fut = b15[i + 1 : i + 1 + max_hold_bars]
                 if not fut:
                     continue
@@ -241,7 +262,7 @@ def scan_day_hypothetical_signals(
                     pnl_pct = (exit_px - entry) / entry * 100.0
 
                 risk_pct = risk / entry * 100.0
-                all_rows.append({
+                sym_rows.append({
                     "review_date": review_date,
                     "symbol": sym,
                     "signal_ts": sig_ts,
@@ -265,13 +286,28 @@ def scan_day_hypothetical_signals(
                     "pnl_pct": round(pnl_pct, 2),
                     "mfe_pct": round(mfe_pct, 2),
                     "mae_pct": round(mae_pct, 2),
+                    "exec_status": "executed",
                 })
+
+        # 单标的持仓互斥：同一时间最多持有 1 笔在途仓位；第 1 笔未出场前的新信号标记为持仓中忽略（不重复开仓/不计入 P&L）
+        sym_rows.sort(key=lambda r: r["close_ts"])
+        open_until = 0
+        open_dir = ""
+        for r in sym_rows:
+            if r["close_ts"] < open_until:
+                r["exec_status"] = "ignored_same" if r["direction"] == open_dir else "ignored_opp"
+            else:
+                r["exec_status"] = "executed"
+                open_until = int(r["exit_ts"])
+                open_dir = r["direction"]
+        all_rows.extend(sym_rows)
 
     all_rows.sort(key=lambda r: (REVIEW_ASSET_ORDER.index(r["symbol"]) if r["symbol"] in REVIEW_ASSET_ORDER else 99, r["close_ts"]))
     return all_rows, asset_summaries
 
 
 def compute_ledger_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """默认严格按「真实单仓口径（exec_status == 'executed'）」计算 Hypothetical P&L，避免重叠信号虚增。"""
     def _agg(sub: list[dict[str, Any]]) -> dict[str, Any]:
         w = sum(1 for x in sub if x["outcome"] == "win")
         l = sum(1 for x in sub if x["outcome"] == "loss")
@@ -287,21 +323,27 @@ def compute_ledger_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "netPct": round(sum(float(x.get("pnl_pct") or 0) for x in sub), 2),
         }
 
+    exec_rows = [r for r in rows if (r.get("exec_status") or "executed") == "executed"]
+    ignored_rows = [r for r in rows if (r.get("exec_status") or "executed") != "executed"]
+
     by_asset = {
-        sym: _agg([r for r in rows if r["symbol"] == sym])
+        sym: _agg([r for r in exec_rows if r["symbol"] == sym])
         for sym in REVIEW_ASSET_ORDER
-        if any(r["symbol"] == sym for r in rows)
+        if any(r["symbol"] == sym for r in exec_rows)
     }
     by_cat = {
-        cat: _agg([r for r in rows if r["signal_cat"] == cat])
-        for cat in ("15M长影线", "15M吞没", "15M背离")
+        cat: _agg([r for r in exec_rows if r["signal_cat"] == cat])
+        for cat in ("双信号共振", "15M长影线", "15M吞没", "15M背离")
+        if any(r["signal_cat"] == cat for r in exec_rows) or cat != "双信号共振"
     }
-    human_take = [r for r in rows if r.get("user_verdict") == "take"]
-    human_skip = [r for r in rows if r.get("user_verdict") == "skip"]
+    human_take = [r for r in exec_rows if r.get("user_verdict") == "take"]
+    human_skip = [r for r in exec_rows if r.get("user_verdict") == "skip"]
     return {
-        "overall": _agg(rows),
-        "aligned4h": _agg([r for r in rows if int(r.get("aligned_4h") or 0) == 1]),
-        "unaligned": _agg([r for r in rows if int(r.get("aligned_4h") or 0) == 0]),
+        "overall": _agg(exec_rows),
+        "rawOverall": _agg(rows),
+        "ignoredCount": len(ignored_rows),
+        "aligned4h": _agg([r for r in exec_rows if int(r.get("aligned_4h") or 0) == 1]),
+        "unaligned": _agg([r for r in exec_rows if int(r.get("aligned_4h") or 0) == 0]),
         "byAsset": by_asset,
         "byCategory": by_cat,
         "humanTake": _agg(human_take),
@@ -312,15 +354,15 @@ def compute_ledger_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def _sync_review_signals(conn: sqlite3.Connection, review_date: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """写入/刷新当日 Hypothetical P&L 台账，同时保留用户已标注的 user_verdict 与 user_note。"""
     existing = {
-        (r["symbol"], r["signal_cat"], r["direction"], int(r["signal_ts"])): (r["user_verdict"], r["user_note"])
+        (r["symbol"], r["direction"], int(r["signal_ts"])): (r["user_verdict"], r["user_note"])
         for r in conn.execute(
-            "SELECT symbol, signal_cat, direction, signal_ts, user_verdict, user_note FROM review_signals WHERE review_date=?",
+            "SELECT symbol, direction, signal_ts, user_verdict, user_note FROM review_signals WHERE review_date=?",
             (review_date,),
         ).fetchall()
     }
     conn.execute("DELETE FROM review_signals WHERE review_date=?", (review_date,))
     for r in rows:
-        uv, un = existing.get((r["symbol"], r["signal_cat"], r["direction"], int(r["signal_ts"])), ("", ""))
+        uv, un = existing.get((r["symbol"], r["direction"], int(r["signal_ts"])), ("", ""))
         conn.execute(
             """
             INSERT INTO review_signals (
@@ -328,15 +370,15 @@ def _sync_review_signals(conn: sqlite3.Connection, review_date: str, rows: list[
                 pattern_4h, bias_4h, aligned_4h, signal_cat, pattern_15m,
                 entry_price, sl_price, tp_price, risk_pct,
                 exit_price, exit_ts, exit_time_cn, outcome,
-                pnl_r, pnl_pct, mfe_pct, mae_pct, user_verdict, user_note
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                pnl_r, pnl_pct, mfe_pct, mae_pct, exec_status, user_verdict, user_note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 review_date, r["symbol"], r["signal_ts"], r["close_ts"], r["close_time_cn"], r["direction"],
                 r["pattern_4h"], r["bias_4h"], r["aligned_4h"], r["signal_cat"], r["pattern_15m"],
                 r["entry_price"], r["sl_price"], r["tp_price"], r["risk_pct"],
                 r["exit_price"], r["exit_ts"], r["exit_time_cn"], r["outcome"],
-                r["pnl_r"], r["pnl_pct"], r["mfe_pct"], r["mae_pct"], uv, un,
+                r["pnl_r"], r["pnl_pct"], r["mfe_pct"], r["mae_pct"], r.get("exec_status", "executed"), uv, un,
             ),
         )
     conn.commit()
@@ -363,22 +405,23 @@ def build_default_review_markdown(
     """构造 Asset-by-Asset 复盘 Markdown（每个资产配 4H 定调 + 15M 当日标注双列图）。"""
     ov = stats["overall"]
     al = stats["aligned4h"]
-    title = f"Daily Review · {review_date}｜系统信号全天候评估（{ov['total']} 笔 · 胜率 {ov['winRate']}% · 净 {ov['netR']:+.1f}R）"
-    summary = f"全天候 24h 共触发 {ov['total']} 条 15M 信号（{ov['win']}赢/{ov['loss']}亏/{ov['flat']}平，净 {ov['netR']:+.1f}R）；其中 4H 共振 {al['total']} 条（胜率 {al['winRate']}%，净 {al['netR']:+.1f}R）。"
+    ign = int(stats.get("ignoredCount") or 0)
+    title = f"Daily Review · {review_date}｜系统真实单仓评估（{ov['total']} 笔 · 胜率 {ov['winRate']}% · 净 {ov['netR']:+.1f}R）"
+    summary = f"全天候 24h 真实单仓口径共执行 {ov['total']} 笔交易（同点合并 + 单标的互斥，已滤除 {ign} 条持仓中重叠信号），{ov['win']}赢/{ov['loss']}亏/{ov['flat']}平，净 {ov['netR']:+.1f}R。"
 
     lines: list[str] = [
         f"# {title}",
         "",
-        f"> **复盘日期（UTC+8）**：`{review_date}` ｜ **评估口径**：全天候 24h 零前视逐根 15M 收盘模拟（紧止损针尖外侧，目标 `1.5R–2R`） ｜ **迭代纪律**：日记录入观察池，周度汇总再迭代",
+        f"> **复盘日期（UTC+8）**：`{review_date}` ｜ **仓位口径**：同点多信号合并为 1 仓 + 单标的同一时间最多 1 笔在途仓位（已滤除 `{ign}` 条持仓中重叠信号） ｜ **迭代纪律**：日记录、周迭代",
         "",
     ]
     if narrative_md.strip():
         lines.extend([narrative_md.strip(), "", "---", ""])
     else:
         lines.extend([
-            "## 一、当日系统 Hypothetical P&L 总览",
+            "## 一、当日系统 Hypothetical P&L 总览（真实单仓口径）",
             "",
-            f"- **大方向结论**：全天 8 大宏观资产共触发 `{ov['total']}` 条已收盘 15M 信号，模拟结果 **{ov['win']} 赢 / {ov['loss']} 亏 / {ov['flat']} 平**（胜率 **`{ov['winRate']}%`**，净 Hypothetical P&L **`{ov['netR']:+.1f}R`** / `{ov['netPct']:+.2f}%`）。",
+            f"- **大方向结论**：全天 8 大宏观资产按「同点合并 + 单标的互斥 1 仓」共执行 `{ov['total']}` 笔 15M 交易（另滤除 `{ign}` 条持仓中重叠信号），模拟结果 **{ov['win']} 赢 / {ov['loss']} 亏 / {ov['flat']} 平**（胜率 **`{ov['winRate']}%`**，净 Hypothetical P&L **`{ov['netR']:+.1f}R`** / `{ov['netPct']:+.2f}%`）。",
             f"- **4H 共振 vs 仅 15M**：4H 同向共振 `{al['total']}` 笔（胜率 `{al['winRate']}%`，净 `{al['netR']:+.1f}R`）；无 4H 单独 15M `{stats['unaligned']['total']}` 笔（胜率 `{stats['unaligned']['winRate']}%`，净 `{stats['unaligned']['netR']:+.1f}R`）。",
             "",
             "---",
@@ -388,19 +431,21 @@ def build_default_review_markdown(
     lines.extend([
         "## 二、按资产逐个带图复盘（Asset-by-Asset · 4H 定调 + 15M 标注）",
         "",
-        "> 每组左侧为 **4H 定调图**，右侧为 **15M 当日实战回放图**（图上直接标出当日每笔信号入场点、胜负 `✓+2R / ✕-1R` 与最新信号 `Entry / SL / TP`；点击图表标题可弹完整四联图）。",
+        "> 每组左侧为 **4H 定调图**，右侧为 **15M 当日实战回放图**（图上只标出真实单仓执行的每一笔 `Entry / SL / TP` 与盈亏结果；点击上方台账任意行可聚焦该笔的精确参考线，点图表标题可弹完整四联图）。",
         "",
     ])
 
     for sym in REVIEW_ASSET_ORDER:
-        sub = [r for r in signals_rows if r["symbol"] == sym]
+        sub = [r for r in signals_rows if r["symbol"] == sym and (r.get("exec_status") or "executed") == "executed"]
+        sub_ign = sum(1 for r in signals_rows if r["symbol"] == sym and (r.get("exec_status") or "executed") != "executed")
         asum = asset_summaries.get(sym) or {}
         ast = stats["byAsset"].get(sym) or {"total": 0, "win": 0, "loss": 0, "flat": 0, "winRate": 0.0, "netR": 0.0}
         if asum.get("barCount"):
             move_txt = f"全天开 `{_fmt_px(asum['open'])}` → 收 `{_fmt_px(asum['close'])}`（`{asum['dayPct']:+.2f}%`），振幅 `{_fmt_px(asum['low'])}`（{asum['lowTime']}）– `{_fmt_px(asum['high'])}`（{asum['highTime']}）"
         else:
             move_txt = "当日暂无 15M 缓存"
-        lines.append(f"### {sym} — 今日 {ast['total']} 笔信号（{ast['win']}赢 / {ast['loss']}亏 / {ast['flat']}平 · 净 `{ast['netR']:+.1f}R`）")
+        ign_note = f" · 滤除 {sub_ign} 条持仓重叠" if sub_ign else ""
+        lines.append(f"### {sym} — 真实单仓 {ast['total']} 笔（{ast['win']}赢 / {ast['loss']}亏 / {ast['flat']}平 · 净 `{ast['netR']:+.1f}R`{ign_note}）")
         lines.append(f"- **当日走势**：{move_txt}。")
         if sub:
             for r in sub[:8]:
@@ -582,8 +627,14 @@ def list_reviews(conn: sqlite3.Connection, limit: int = 45) -> list[dict[str, An
     return out
 
 
-def export_signals_csv(conn: sqlite3.Connection, review_date: str | None = None, week_key: str | None = None) -> tuple[str, bytes]:
-    """导出 Excel 兼容的 UTF-8 BOM CSV 台账（支持单日或整周）。"""
+def export_signals_csv(
+    conn: sqlite3.Connection,
+    review_date: str | None = None,
+    week_key: str | None = None,
+    *,
+    include_ignored: bool = False,
+) -> tuple[str, bytes]:
+    """导出 Excel 兼容的 UTF-8 BOM CSV 台账（默认导出真实单仓不重叠记录，便于 Excel 直接求和）。"""
     if week_key:
         all_rows = [dict(r) for r in conn.execute("SELECT * FROM review_signals ORDER BY review_date ASC, id ASC").fetchall()]
         rows = []
@@ -601,12 +652,16 @@ def export_signals_csv(conn: sqlite3.Connection, review_date: str | None = None,
         rows = list_review_signals(conn, target)
         fname = f"Hypothetical-PnL-{target}.csv"
 
+    if not include_ignored:
+        rows = [r for r in rows if (r.get("exec_status") or "executed") == "executed"]
+
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow([
         "日期",
         "收线时间(UTC+8)",
         "资产",
+        "仓位状态",
         "方向",
         "4H形态",
         "4H共振",
@@ -628,11 +683,14 @@ def export_signals_csv(conn: sqlite3.Connection, review_date: str | None = None,
     ])
     verdict_map = {"take": "会进", "skip": "跳过", "": "待复核"}
     outcome_map = {"win": "止盈", "loss": "止损", "flat": "持平/未触及"}
+    status_map = {"executed": "真实单仓", "ignored_same": "持仓中(同向忽略)", "ignored_opp": "持仓中(反向忽略)"}
     for r in rows:
+        st_key = r.get("exec_status") or "executed"
         w.writerow([
             r["review_date"],
             r["close_time_cn"],
             r["symbol"],
+            status_map.get(st_key, st_key),
             "做空" if r["direction"] == "short" else "做多",
             r["pattern_4h"],
             "是" if r["aligned_4h"] else "否",
@@ -645,8 +703,8 @@ def export_signals_csv(conn: sqlite3.Connection, review_date: str | None = None,
             r["exit_price"],
             r["exit_time_cn"],
             outcome_map.get(r["outcome"], r["outcome"]),
-            r["pnl_r"],
-            r["pnl_pct"],
+            r["pnl_r"] if st_key == "executed" else "",
+            r["pnl_pct"] if st_key == "executed" else "",
             r["mfe_pct"],
             r["mae_pct"],
             verdict_map.get(r["user_verdict"], "待复核"),
@@ -728,7 +786,8 @@ def build_review_charts_bundle(
     day_sigs = list_review_signals(conn, review_date)
     sigs_by_sym: dict[str, list[dict[str, Any]]] = {}
     for s in day_sigs:
-        sigs_by_sym.setdefault(s["symbol"], []).append(s)
+        if (s.get("exec_status") or "executed") == "executed":
+            sigs_by_sym.setdefault(s["symbol"], []).append(s)
 
     out: dict[str, Any] = {}
     seen: set[str] = set()

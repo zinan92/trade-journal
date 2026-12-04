@@ -87,6 +87,7 @@
     reviewCurrent: null,
     reviewAssetFilter: 'ALL',
     reviewOnly4h: false,
+    reviewShowIgnored: false,
     weeklyData: null,
     weeklySelected: '',
     briefingPlaybook: '',
@@ -2754,8 +2755,11 @@
     const ov = st.overall || { total: 0, win: 0, loss: 0, flat: 0, winRate: 0, netR: 0, netPct: 0 };
     const al = st.aligned4h || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
     const ht = st.humanTake || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
+    const ignCnt = Number(st.ignoredCount || 0);
     const assets = ['ALL', 'GOLD', 'SPX', 'NDX', 'DJI', 'SILVER', 'WTI', 'BTC', 'ETH'];
     const filtered = allSigs.filter((s) => {
+      const isExec = (s.exec_status || 'executed') === 'executed';
+      if (!S.reviewShowIgnored && !isExec) return false;
       if (S.reviewAssetFilter !== 'ALL' && s.symbol !== S.reviewAssetFilter) return false;
       if (S.reviewOnly4h && !s.aligned_4h) return false;
       return true;
@@ -2764,14 +2768,18 @@
     const fmtPct = (p) => `${p >= 0 ? '+' : ''}${Number(p || 0).toFixed(2)}%`;
 
     const rowsHtml = filtered.length ? filtered.map((s) => {
+      const isExec = (s.exec_status || 'executed') === 'executed';
       const dirCls = s.direction === 'short' ? 'sell' : 'buy';
       const dirTxt = s.direction === 'short' ? '空' : '多';
-      const outCls = s.outcome === 'win' ? 'win' : (s.outcome === 'loss' ? 'loss' : 'flat');
-      const outTxt = s.outcome === 'win' ? `✓ ${fmtR(s.pnl_r)}` : (s.outcome === 'loss' ? '✕ -1.0R' : '➖ 平');
+      const outCls = !isExec ? 'flat' : (s.outcome === 'win' ? 'win' : (s.outcome === 'loss' ? 'loss' : 'flat'));
+      const ignTxt = s.exec_status === 'ignored_opp' ? '持仓中·反向' : '持仓中·忽略';
+      const outTxt = !isExec
+        ? ignTxt
+        : (s.outcome === 'win' ? `✓ ${fmtR(s.pnl_r)}` : (s.outcome === 'loss' ? '✕ -1.0R' : '➖ 平'));
       const vTake = s.user_verdict === 'take';
       const vSkip = s.user_verdict === 'skip';
       return `
-        <tr data-rev-sig-id="${s.id}" class="rl-row" title="点击此行在下方 15M 图标出该笔 Entry / SL / TP">
+        <tr data-rev-sig-id="${s.id}" class="rl-row${isExec ? '' : ' is-ignored'}" title="${isExec ? '点击此行在下方 15M 图标出该笔 Entry / SL / TP' : '前 1 笔同标的仓位仍在途中，不重复开仓、不计入 Hypothetical P&L'}">
           <td class="mono">${esc((s.close_time_cn || '').slice(6))}</td>
           <td class="mono"><strong>${esc(s.symbol)}</strong></td>
           <td><span class="rl-dir ${dirCls}">${dirTxt}</span>${s.aligned_4h ? ' <span class="rl-al">4H共振</span>' : ''}</td>
@@ -2781,11 +2789,13 @@
           <td class="mono muted">${fmtPrice(s.sl_price)} <small>(${s.risk_pct}%)</small></td>
           <td class="mono muted">${fmtPrice(s.tp_price)}</td>
           <td class="mono">${fmtPrice(s.exit_price)} <small class="muted">${esc((s.exit_time_cn || '').slice(6))}</small></td>
-          <td class="mono"><span class="rl-out ${outCls}">${outTxt}</span> <small class="muted">${fmtPct(s.pnl_pct)}</small></td>
+          <td class="mono"><span class="rl-out ${outCls}">${outTxt}</span>${isExec ? ` <small class="muted">${fmtPct(s.pnl_pct)}</small>` : ''}</td>
           <td class="mono muted">+${Number(s.mfe_pct).toFixed(2)}% / -${Number(s.mae_pct).toFixed(2)}%</td>
           <td class="rl-verdict-cell">
-            <button type="button" class="rl-vbtn take${vTake ? ' on' : ''}" data-verdict="take" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✓ 会进</button>
-            <button type="button" class="rl-vbtn skip${vSkip ? ' on' : ''}" data-verdict="skip" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✕ 跳过</button>
+            ${isExec ? `
+              <button type="button" class="rl-vbtn take${vTake ? ' on' : ''}" data-verdict="take" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✓ 会进</button>
+              <button type="button" class="rl-vbtn skip${vSkip ? ' on' : ''}" data-verdict="skip" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✕ 跳过</button>
+            ` : '<span class="muted" style="font-size:10.5px">不叠加</span>'}
           </td>
         </tr>
       `;
@@ -2794,14 +2804,14 @@
     mount.innerHTML = `
       <div class="rl-kpi-grid">
         <div class="rl-kpi">
-          <span>24h 全部信号</span>
+          <span>24h 真实单仓（单标的≤1仓）</span>
           <strong>${ov.total} 笔</strong>
-          <small>${ov.win}赢 / ${ov.loss}亏 / ${ov.flat}平 · 胜率 ${ov.winRate}%</small>
+          <small>${ov.win}赢 / ${ov.loss}亏 / ${ov.flat}平 · 胜率 ${ov.winRate}%（已滤除 ${ignCnt} 条重叠）</small>
         </div>
         <div class="rl-kpi ${ov.netR >= 0 ? 'pos' : 'neg'}">
           <span>Hypothetical P&amp;L</span>
           <strong>${fmtR(ov.netR)}</strong>
-          <small>累计幅度 ${fmtPct(ov.netPct)}</small>
+          <small>累计幅度 ${fmtPct(ov.netPct)}（同点共振合并为 1 仓）</small>
         </div>
         <div class="rl-kpi ${al.netR >= 0 ? 'pos' : 'neg'}">
           <span>4H 同向共振</span>
@@ -2816,9 +2826,12 @@
       </div>
       <div class="rl-filter-bar">
         <div class="rl-pills">
-          ${assets.map((a) => `<button type="button" class="rl-fpill${S.reviewAssetFilter === a ? ' on' : ''}" data-rfilter="${a}">${a === 'ALL' ? `全部 (${allSigs.length})` : a}</button>`).join('')}
+          ${assets.map((a) => `<button type="button" class="rl-fpill${S.reviewAssetFilter === a ? ' on' : ''}" data-rfilter="${a}">${a === 'ALL' ? `全部单仓 (${ov.total})` : a}</button>`).join('')}
         </div>
-        <label class="rl-check"><input type="checkbox" id="chkReview4hOnly" ${S.reviewOnly4h ? 'checked' : ''}> 仅看 4H 共振</label>
+        <div class="rl-checks">
+          <label class="rl-check"><input type="checkbox" id="chkReview4hOnly" ${S.reviewOnly4h ? 'checked' : ''}> 仅看 4H 共振</label>
+          ${ignCnt > 0 ? `<label class="rl-check"><input type="checkbox" id="chkReviewShowIgnored" ${S.reviewShowIgnored ? 'checked' : ''}> 显示持仓重叠 (${ignCnt})</label>` : ''}
+        </div>
       </div>
       <div class="rl-table-wrap">
         <table class="rl-table">
@@ -2843,6 +2856,10 @@
     });
     $('chkReview4hOnly')?.addEventListener('change', (ev) => {
       S.reviewOnly4h = !!ev.target.checked;
+      renderReviewLedger();
+    });
+    $('chkReviewShowIgnored')?.addEventListener('change', (ev) => {
+      S.reviewShowIgnored = !!ev.target.checked;
       renderReviewLedger();
     });
     mount.querySelectorAll('.rl-row').forEach((tr) => {

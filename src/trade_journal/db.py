@@ -264,6 +264,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             pnl_pct        REAL NOT NULL DEFAULT 0,
             mfe_pct        REAL NOT NULL DEFAULT 0,
             mae_pct        REAL NOT NULL DEFAULT 0,
+            exec_status    TEXT NOT NULL DEFAULT 'executed',
             user_verdict   TEXT NOT NULL DEFAULT '',
             user_note      TEXT NOT NULL DEFAULT '',
             UNIQUE(review_date, symbol, signal_cat, direction, signal_ts)
@@ -291,6 +292,10 @@ def init_db(conn: sqlite3.Connection) -> None:
     ):
         if col not in plan_cols:
             conn.execute(f"ALTER TABLE daily_plans ADD COLUMN {col} {sql_def}")
+
+    rev_sig_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_signals)").fetchall()}
+    if rev_sig_cols and "exec_status" not in rev_sig_cols:
+        conn.execute("ALTER TABLE review_signals ADD COLUMN exec_status TEXT NOT NULL DEFAULT 'executed'")
     conn.commit()
 
 
