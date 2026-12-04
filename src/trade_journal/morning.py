@@ -209,6 +209,7 @@ MORNING_SECTIONS: list[dict[str, Any]] = [
 # 全球资本市场宏观晴雨表（单行紧凑展示在 Step 1 顶部，不占大 K 线卡片篇幅，点击可打开 4 联图）
 GLOBAL_MACRO_STRIP: list[dict[str, str]] = [
     {"symbol": "DXY", "name": "美元指数", "group": "宏观利率", "unit": ""},
+    {"symbol": "US2Y", "name": "美债2Y", "group": "宏观利率", "unit": "%"},
     {"symbol": "US10Y", "name": "美债10Y", "group": "宏观利率", "unit": "%"},
     {"symbol": "USDJPY", "name": "美元/日元", "group": "宏观利率", "unit": ""},
     {"symbol": "SSEC", "name": "上证指数", "group": "亚太市场", "unit": ""},

@@ -28,6 +28,7 @@ SYMBOL_ALIASES: dict[str, tuple[str, str]] = {
     "道琼斯": ("^DJI", "道琼斯指数"),
     "VIX": ("^VIX", "恐慌指数 VIX"),
     "DXY": ("DX-Y.NYB", "美元指数 DXY"),
+    "US2Y": ("FRED:DGS2", "2年美债收益率"),
     "US10Y": ("^TNX", "10年美债收益率"),
     "US30Y": ("^TYX", "30年美债收益率"),
     "IGOV": ("IGOV", "非美主权债ETF(日/欧债)"),
@@ -486,15 +487,83 @@ def _fetch_alpaca_overnight_bars(symbol: str, interval: str) -> list[dict[str, A
 _YAHOO_RATE_LIMITED_UNTIL: float = 0.0
 
 
+def _fetch_fred_yield_candles(series_id: str, sym: str, label: str, interval: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """从 FRED 公开 CSV 拉取国债收益率（如 DGS2 两年期美债收益率），聚合为日线或周线 K 线。"""
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+    try:
+        r = httpx.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12.0)
+        r.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise MarketError(f"FRED 收益率拉取失败（{series_id}）：{exc}") from exc
+
+    pts: list[tuple[datetime, float]] = []
+    for line in r.text.splitlines()[1:]:
+        parts = line.strip().split(",")
+        if len(parts) < 2 or not parts[1] or parts[1] == ".":
+            continue
+        try:
+            dt = datetime.strptime(parts[0], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            val = float(parts[1])
+            pts.append((dt, val))
+        except ValueError:
+            continue
+    if not pts:
+        raise MarketError(f"FRED 收益率数据为空：{series_id}")
+
+    if interval == "1wk":
+        buckets: dict[tuple[int, int], list[tuple[datetime, float]]] = {}
+        for dt, val in pts[-2600:]:
+            iso = dt.isocalendar()
+            buckets.setdefault((iso.year, iso.week), []).append((dt, val))
+        bars = []
+        for k in sorted(buckets.keys()):
+            grp = buckets[k]
+            vals = [v for _, v in grp]
+            bars.append({
+                "time": int(grp[0][0].timestamp()),
+                "open": round(vals[0], 3),
+                "high": round(max(vals), 3),
+                "low": round(min(vals), 3),
+                "close": round(vals[-1], 3),
+                "volume": 0.0,
+            })
+        bars = bars[-380:]
+    else:
+        bars = []
+        prev_v = pts[-520][1] if len(pts) >= 520 else pts[0][1]
+        for dt, val in pts[-520:]:
+            bars.append({
+                "time": int(dt.timestamp()),
+                "open": round(prev_v, 3),
+                "high": round(max(prev_v, val), 3),
+                "low": round(min(prev_v, val), 3),
+                "close": round(val, 3),
+                "volume": 0.0,
+            })
+            prev_v = val
+
+    meta = {
+        "symbol": sym,
+        "yahoo_sym": f"FRED:{series_id}",
+        "label": label,
+        "exchange": "FRED",
+        "currency": "%",
+    }
+    return bars, meta
+
+
 def fetch_yahoo_candles(symbol: str, interval: str = "15m", range_str: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     import time
 
     global _YAHOO_RATE_LIMITED_UNTIL
+    sym, yahoo_sym, label = normalize_symbol(symbol)
+    iv = interval if interval in INTERVAL_CFG else "15m"
+    if yahoo_sym.startswith("FRED:"):
+        return _fetch_fred_yield_candles(yahoo_sym.split(":", 1)[1], sym, label, iv)
+
     if time.time() < _YAHOO_RATE_LIMITED_UNTIL:
         raise MarketError("Yahoo Finance 限流冷却中，已快速回退本地缓存")
 
-    sym, yahoo_sym, label = normalize_symbol(symbol)
-    iv = interval if interval in INTERVAL_CFG else "15m"
     y_iv, default_rg, _ttl = INTERVAL_CFG[iv]
     rg = range_str or default_rg
     is_intraday = iv in INTRADAY_INTERVALS

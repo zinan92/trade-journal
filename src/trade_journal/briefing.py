@@ -31,7 +31,7 @@ PLAYBOOK_MARKDOWN = """# 个人交易系统与赛道逻辑手册（Trading Playb
 ## 一、四级别嵌套交易逻辑（1W → 4H → 15M → 5M）
 
 1. **周线（1W）= 全球流动性 & 静态大背景（每周更新即可）**
-   - 看全球流动性：各国国债收益率（美债 `US10Y/US30Y`、日/欧主权债 `IGOV`）、美元指数 `DXY` 及全球主要股市周线位置（国债收益率走高 = 流动性偏紧；各国股市位于周线高位 = 增量流动性空间有限）。
+   - 看全球流动性（统一收益率口径：向上 = 紧缩，向下 = 放松）：美债 `2Y`（利率预期）+ `10Y`（长期资金成本）、日债 `10Y`、德债 `10Y`、美元指数 `DXY`、美元/日元及全球主要股市周线位置（各国股市位于周线高位 = 增量流动性空间有限），并结合当周 FOMC / 通胀 / 地缘新闻给出明确结论（紧缩 vs 放松、Risk-On vs Risk-Off）。
    - 看个股/资产大位置：标出周线最高点与最低点，定义超大 Range；不需要每天重算，直到逼近边界或出现强势突破/跌破才改写。
 
 2. **4 小时线（4H）= 主战场 Range + 定方向（每日更新）**
@@ -136,11 +136,10 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
     today_events = cats.get("todayEvents") or []
     upcoming_events = cats.get("upcomingEvents") or []
 
-    # 读取周线全球流动性事实
+    # 读取周线全球流动性事实（统一收益率口径：美债 2Y + 10Y，不混用价格 ETF）
+    us2y = _weekly_context_snapshot(conn, "US2Y")
     us10y = _weekly_context_snapshot(conn, "US10Y")
-    us30y = _weekly_context_snapshot(conn, "US30Y")
     dxy = _weekly_context_snapshot(conn, "DXY")
-    igov = _weekly_context_snapshot(conn, "IGOV")
     usdjpy = _weekly_context_snapshot(conn, "USDJPY")
 
     eq_weekly = []
@@ -149,50 +148,60 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
         snap["cnName"] = cn_name
         eq_weekly.append(snap)
 
-    # 事实标题（不夸大、不乱贴标签）
+    # 基于 2Y/10Y/DXY 自动给一个清晰的大方向结论
+    tight_signals = sum(
+        1 for x in (us2y, us10y, dxy)
+        if x.get("available") and ((x.get("posPct") or 0) >= 65.0 or (x.get("wk4Pct") or 0) > 1.0)
+    )
+    ease_signals = sum(
+        1 for x in (us2y, us10y, dxy)
+        if x.get("available") and ((x.get("posPct") or 100) <= 35.0 and (x.get("wk4Pct") or 0) < -1.0)
+    )
+    if tight_signals >= 2:
+        liq_verdict = "偏紧缩（Tightening）· 宏观环境偏防御 / 有条件 Risk-Off"
+    elif ease_signals >= 2:
+        liq_verdict = "偏放松（Easing）· 宏观环境偏向 Risk-On"
+    else:
+        liq_verdict = "中性拉锯 · 结构分化"
+
     if today_events:
         ev_titles = "、".join(e.get("title", "") for e in today_events[:2])
         headline_tag = f"{ev_titles}"
     else:
-        headline_tag = f"VIX {vix_px or '--'} · 美股中位数 {_fmt_pct(med_pct)}"
+        headline_tag = f"流动性{liq_verdict.split('·')[0].strip()} · VIX {vix_px or '--'}"
 
     title = f"Daily Market Write-up · {today}｜{headline_tag}"
 
-    # 统计 8 资产信号事实
     sig_4h_syms = [r["symbol"] for r in matrix if r.get("col4h")]
     sig_15m_syms = [r["symbol"] for r in matrix if r.get("col15m")]
     one_liner = (
-        f"VIX 报 {vix_px or '--'}（日 {_fmt_pct(vix_day)}，60 日 {vix_p60 or '--'}% 分位，近 5 日波动为 60 日均值 {vix_sq or '--'}×）；"
-        f"昨日美股自选池（{eq_date}，{tot_cnt} 只）{up_cnt} 涨 / {dn_cnt} 跌，中位数 {_fmt_pct(med_pct)}；"
-        f"8 大宏观资产中 {len(sig_4h_syms)} 只存在 4H 方向信号（{', '.join(sig_4h_syms) if sig_4h_syms else '无'}），"
-        f"{len(sig_15m_syms)} 只存在 15M 信号（{', '.join(sig_15m_syms) if sig_15m_syms else '暂无，等待中'}）。"
+        f"全球流动性定调：{liq_verdict}（美债 2Y {us2y.get('price', '--')}% / 10Y {us10y.get('price', '--')}% / DXY {dxy.get('price', '--')}）；"
+        f"VIX 报 {vix_px or '--'}（60 日 {vix_p60 or '--'}% 分位，近 5 日波动 {vix_sq or '--'}×）；"
+        f"昨日美股自选池（{eq_date}，{tot_cnt} 只）{up_cnt} 涨 / {dn_cnt} 跌，中位数 {_fmt_pct(med_pct)}。"
     )
 
     lines: list[str] = [
         f"# {title}",
         "",
         f"> **更新时间（UTC+8）**：{db.now_iso().replace('T', ' ')[:19]} ｜ **周线背景周期**：`{week_label}`（每周更新）｜ **4H/15M 行情同步**：{radar.get('latestSyncCn', '--')}（最新 15m：{radar.get('latest15mBarCn', '--')}）",
-        f"> **今日数据摘要（事实）**：{one_liner}",
+        f"> **核心结论**：{one_liner}",
         "",
         "---",
         "",
         f"## 一、全球流动性背景（周线级别 · `{week_label}`，每周更新）",
         "",
-        "> 观察逻辑：各国国债收益率持续走高（或海外国债 ETF 走低）反映流动性偏紧；主要国家股市若同步处于周线高位，说明增量流动性空间受限。",
-        "",
+        f"- **大方向结论**：当前全球流动性处于 **{liq_verdict}**（统一以收益率衡量：向上 = 收紧，向下 = 放松）。",
     ]
 
+    if us2y.get("available"):
+        lines.append(
+            f"- **美国 2 年期国债收益率（`US2Y`，代表加息/降息预期）**：现报 **`{us2y['price']}%`**（近 1 周 `{_fmt_pct(us2y['wk1Pct'])}` · 近 4 周 `{_fmt_pct(us2y['wk4Pct'])}`），处于近 78 周区间 `{us2y['low']}%–{us2y['high']}%` 的 **`{us2y['posPct']}%`** 位置。"
+        )
     if us10y.get("available"):
+        spread_2_10 = round(float(us10y["price"]) - float(us2y["price"]), 2) if us2y.get("available") else None
+        sp_txt = f"（10Y − 2Y 利差 `{spread_2_10:+.2f}%`）" if spread_2_10 is not None else ""
         lines.append(
-            f"- **美国 10 年期国债收益率（`US10Y`）**：现报 **`{us10y['price']}%`**（近 1 周 `{_fmt_pct(us10y['wk1Pct'])}` · 近 4 周 `{_fmt_pct(us10y['wk4Pct'])}`），处于近 78 周区间 `{us10y['low']}%–{us10y['high']}%` 的 **`{us10y['posPct']}%`** 位置。"
-        )
-    if us30y.get("available"):
-        lines.append(
-            f"- **美国 30 年期国债收益率（`US30Y`）**：现报 **`{us30y['price']}%`**（近 4 周 `{_fmt_pct(us30y['wk4Pct'])}`），处于近 78 周区间 `{us30y['low']}%–{us30y['high']}%` 的 **`{us30y['posPct']}%`** 位置。"
-        )
-    if igov.get("available"):
-        lines.append(
-            f"- **非美发达国家主权债（`IGOV`，重仓日本国债 + 欧洲国债）**：现报 **`{igov['price']}`**（近 1 周 `{_fmt_pct(igov['wk1Pct'])}` · 近 4 周 `{_fmt_pct(igov['wk4Pct'])}`），处于近 78 周区间 `{igov['low']}–{igov['high']}` 的 **`{igov['posPct']}%`** 位置（注：债券价格越低 = 日欧国债收益率越高）。"
+            f"- **美国 10 年期国债收益率（`US10Y`，代表长期资金成本）**：现报 **`{us10y['price']}%`**（近 1 周 `{_fmt_pct(us10y['wk1Pct'])}` · 近 4 周 `{_fmt_pct(us10y['wk4Pct'])}`），处于近 78 周区间 `{us10y['low']}%–{us10y['high']}%` 的 **`{us10y['posPct']}%`** 位置{sp_txt}。"
         )
     if dxy.get("available"):
         lines.append(
@@ -203,10 +212,10 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
             f"- **美元/日元（`USDJPY`）**：现报 **`{usdjpy['price']}`**（近 4 周 `{_fmt_pct(usdjpy['wk4Pct'])}`），处于近 78 周区间 `{usdjpy['low']}–{usdjpy['high']}` 的 **`{usdjpy['posPct']}%`** 位置。"
         )
 
-    # 内嵌 3 张周线流动性大图（美债10Y + 美元指数 + 非美主权债/日欧债）
+    # 内嵌 3 张统一口径周线大图（美债 2Y 收益率 + 美债 10Y 收益率 + 美元指数 DXY）
     lines += [
         "",
-        "[[CHARTS:US10Y:1wk,DXY:1wk,IGOV:1wk]]",
+        "[[CHARTS:US2Y:1wk,US10Y:1wk,DXY:1wk]]",
         "",
         "### 全球主要股市周线位置（近 78 周背景）",
         "",
@@ -229,7 +238,7 @@ def build_daily_briefing_payload(conn: sqlite3.Connection, brief_date: str | Non
     )
     lines.append(
         f"- **全球流动性事实小结**：7 个全球主要股市中有 **{high_eq_count} / {sum(1 for e in eq_weekly if e.get('available'))} 个**处于近 78 周 `70%` 以上区间；"
-        f"美债 10Y 位于周线 `{us10y.get('posPct', '--')}%`、非美主权债 `IGOV` 位于周线 `{igov.get('posPct', '--')}%`、美元指数位于周线 `{dxy.get('posPct', '--')}%`。"
+        f"美债 2Y 位于周线 `{us2y.get('posPct', '--')}%`、美债 10Y 位于周线 `{us10y.get('posPct', '--')}%`、美元指数位于周线 `{dxy.get('posPct', '--')}%`。"
     )
 
     # 二、8 大宏观资产结构拆解（周线背景 + 4H 定方向 + 15M 入场点，每只附图！）
