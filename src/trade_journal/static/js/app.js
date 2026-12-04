@@ -1251,8 +1251,48 @@
     $('thermoGrid').querySelectorAll('[data-zsym]').forEach((el) => {
       el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
     });
+    renderGlobalMacroStrip();
     renderCatalystRadar();
     syncCoachBadgeAndFreshness();
+  }
+
+  function renderGlobalMacroStrip() {
+    const box = $('globalMacroStrip');
+    if (!box) return;
+    const items = S.morningSummary?.globalMacro || [];
+    if (!items.length) {
+      box.classList.add('hidden');
+      return;
+    }
+    const fmtPx = (v, unit) => {
+      if (v == null) return '--';
+      const n = Number(v);
+      const s = n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 1 }) : n.toFixed(2);
+      return `${s}${unit || ''}`;
+    };
+    const parts = [];
+    let lastGroup = '';
+    items.forEach((m) => {
+      if (lastGroup && m.group !== lastGroup) {
+        parts.push('<span class="gm-sep">|</span>');
+      }
+      lastGroup = m.group;
+      const pct = m.changePct;
+      const cls = pct != null ? (pct >= 0 ? 'up' : 'dn') : '';
+      const pctTxt = pct != null ? `${pct >= 0 ? '+' : ''}${Number(pct).toFixed(2)}%` : '--';
+      parts.push(`
+        <span class="gm-pill" data-zsym="${esc(m.symbol)}" title="点击打开 ${esc(m.name)} (${esc(m.symbol)}) 四联图">
+          <span class="gm-name">${esc(m.name)}</span>
+          <span class="gm-px">${esc(fmtPx(m.lastPrice, m.unit))}</span>
+          <span class="gm-chg ${cls}">${esc(pctTxt)}</span>
+        </span>
+      `);
+    });
+    box.innerHTML = `<span class="gm-label">🌍 全球宏观</span>${parts.join('')}`;
+    box.classList.remove('hidden');
+    box.querySelectorAll('[data-zsym]').forEach((el) => {
+      el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
+    });
   }
 
   function renderCatalystRadar() {
@@ -2809,6 +2849,12 @@
     $('lightbox').addEventListener('click', () => $('lightbox').classList.add('hidden'));
 
     // Morning Desk & Daily Plan events
+    $('btnMorningControlsToggle')?.addEventListener('click', () => {
+      const dr = $('morningControlsDrawer');
+      if (!dr) return;
+      const nowCollapsed = dr.classList.toggle('collapsed');
+      $('btnMorningControlsToggle').textContent = nowCollapsed ? '⚙ 周期 / 筛选 / 跳转 ▾' : '⚙ 收起控制栏 ▴';
+    });
     document.querySelectorAll('#morningIvSeg [data-miv]').forEach((b) => {
       b.addEventListener('click', () => loadMorningCharts(b.dataset.miv));
     });
@@ -3003,50 +3049,64 @@
     const age = res.syncAgeMinutes;
     const stale = typeof age === 'number' && age > 15;
     box.classList.toggle('stale', stale);
-    const stateTxt = stale ? `同步延迟 ${age} 分钟` : '自动监控运行中';
-    const ageTxt = typeof age === 'number' ? (age < 1 ? '刚刚同步' : `${age} 分钟前同步`) : '已同步';
-    const bar15 = res.latest15mBarCn || '--';
-    const scanTime = res.scannedAtCn || '--';
-    const verdictCls = newCount > 0 ? 'sr-st-verdict hit' : 'sr-st-verdict';
-    const verdictTxt = newCount > 0
-      ? `本次扫描命中 ${newCount} 条新信号（已置顶高亮）`
-      : '本次扫描完成 · 暂无新触发（每 5m 同步 K 线 / 60s 复核）';
-    const checks = Array.isArray(res.checks) && res.checks.length
-      ? res.checks
-      : ['4H/15m 长上影(空)', '4H/15m 长下影(多)', '抛物线顶/弧形底', 'MACD 顶底背离'];
+    const stateTxt = stale ? `同步延迟 ${age}m` : '每 5m 自动同步';
+    const ageTxt = typeof age === 'number' ? (age < 1 ? '刚刚' : `${age}m前`) : '已同步';
+    const bar15 = res.latest15mBarCn ? res.latest15mBarCn.slice(6) : '--';
+    const scanTime = res.scannedAtCn ? res.scannedAtCn.slice(0, 5) : '--';
+    const hitHtml = newCount > 0
+      ? `<span class="sr-st-verdict hit">命中 ${newCount} 条新信号</span>`
+      : `<span>扫描 ${esc(scanTime)}</span>`;
     box.innerHTML = `
       <div class="sr-st-top">
         <span class="sr-st-state"><span class="sr-live-dot"></span>${esc(stateTxt)}</span>
-        <span class="sr-st-time">扫描 ${esc(scanTime)}</span>
+        <span class="sr-st-time">${hitHtml}</span>
       </div>
-      <div class="sr-st-meta">${esc(ageTxt)} · 15m 最新 ${esc(bar15)}</div>
-      <div class="${verdictCls}">${esc(verdictTxt)}</div>
-      <div class="sr-st-checks">${checks.map((c) => `<span class="sr-chk">✓ ${esc(c)}</span>`).join('')}</div>
+      <div class="sr-st-meta">${esc(ageTxt)}更新 · 15m ${esc(bar15)} · 8大宏观资产实时盯盘</div>
     `;
   }
 
-  function renderSignalRail(alerts, newIdSet = new Set()) {
+  function renderSignalRail(matrix, alerts, newIdSet = new Set()) {
     const list = $('signalRailList');
     const cnt = $('signalRailCount');
-    if (cnt) cnt.textContent = String(alerts.length);
+    if (cnt) cnt.textContent = String((alerts || []).length);
     if (!list) return;
-    if (!alerts.length) {
-      list.innerHTML = '<div class="sr-empty">当前 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）暂无触发信号，每 5 分钟同步 K 线、每 60 秒自动复核。</div>';
+    const rows = Array.isArray(matrix) ? matrix : [];
+    if (!rows.length) {
+      list.innerHTML = '<div class="sr-empty">正在加载 8 大宏观资产 4H / 15M 信号矩阵…</div>';
       return;
     }
-    // 严格按时间倒序展示（最新在最上面）
-    const ordered = [...alerts].sort((a, b) => Number(b.time || 0) - Number(a.time || 0));
-    list.innerHTML = ordered.map((a) => {
-      const isNew = newIdSet.has(a.id);
-      const cls = `${a.bias === 'short' ? 'bear' : 'bull'}${isNew ? ' is-new' : ''}`;
-      return `
-        <div class="sr-card ${cls}" data-sr-sym="${esc(a.symbol)}" title="点击打开 ${esc(a.symbol)} 四联图">
-          <div class="sr-card-top">
-            <span>${esc(a.timeCn || '--')} · ${esc((a.level || '').toUpperCase())}</span>
-            ${isNew ? '<span class="sr-new-tag">NEW</span>' : '<span>四联图 ↗</span>'}
+
+    const renderCell = (items, emptyText, isWaiting = false) => {
+      if (!items || !items.length) {
+        return `<div class="srm-cell placeholder${isWaiting ? ' waiting' : ''}">${esc(emptyText)}</div>`;
+      }
+      const pills = items.map((it) => {
+        const isNew = newIdSet.has(it.id);
+        const tone = it.bias === 'short' ? 'bear' : 'bull';
+        return `
+          <div class="srm-pill ${tone}${isNew ? ' is-new' : ''}" title="${esc(it.detail || it.badge)}">
+            <div class="srm-pill-title">${esc(it.badge)}</div>
+            <div class="srm-pill-time">${esc(it.timeCn || '--')}${isNew ? ' · NEW' : ''}</div>
           </div>
-          <div class="sr-card-title">${esc(a.title)}</div>
-          <div class="sr-card-body">${esc(a.body)}</div>
+        `;
+      }).join('');
+      return `<div class="srm-cell">${pills}</div>`;
+    };
+
+    list.innerHTML = rows.map((row) => {
+      const has4h = row.col4h && row.col4h.length > 0;
+      const has15m = row.col15m && row.col15m.length > 0;
+      const hasSniper = has15m && row.col15m.some((x) => x.aligned);
+      const posTxt = row.pos4h != null ? `4H ${Math.round(row.pos4h)}%` : '--';
+      const empty15 = has4h ? (row.waitHint || '等 15m 信号…') : '—';
+      return `
+        <div class="srm-row${hasSniper ? ' has-sniper' : ''}" data-sr-sym="${esc(row.symbol)}" title="点击打开 ${esc(row.symbol)} 四联图">
+          <div class="srm-sym">
+            <strong>${esc(row.symbol)}</strong>
+            <span>${esc(posTxt)}</span>
+          </div>
+          ${renderCell(row.col4h, '—', false)}
+          ${renderCell(row.col15m, empty15, has4h && !has15m)}
         </div>
       `;
     }).join('');
@@ -3104,7 +3164,7 @@
         }
       });
       renderSignalRailStatus(res, initial ? 0 : newIds.size);
-      renderSignalRail(alerts, newIds);
+      renderSignalRail(res.matrix, alerts, newIds);
       if (newIds.size) {
         saveSeenSignalIds(seen);
         const nowSec = Math.floor(Date.now() / 1000);

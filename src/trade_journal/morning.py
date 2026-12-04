@@ -206,6 +206,17 @@ MORNING_SECTIONS: list[dict[str, Any]] = [
     },
 ]
 
+# 全球资本市场宏观晴雨表（单行紧凑展示在 Step 1 顶部，不占大 K 线卡片篇幅，点击可打开 4 联图）
+GLOBAL_MACRO_STRIP: list[dict[str, str]] = [
+    {"symbol": "DXY", "name": "美元指数", "group": "宏观利率", "unit": ""},
+    {"symbol": "US10Y", "name": "美债10Y", "group": "宏观利率", "unit": "%"},
+    {"symbol": "USDJPY", "name": "美元/日元", "group": "宏观利率", "unit": ""},
+    {"symbol": "SSEC", "name": "上证指数", "group": "亚太市场", "unit": ""},
+    {"symbol": "N225", "name": "日经225", "group": "亚太市场", "unit": ""},
+    {"symbol": "KOSPI", "name": "韩国KOSPI", "group": "亚太市场", "unit": ""},
+    {"symbol": "HSI", "name": "恒生指数", "group": "亚太市场", "unit": ""},
+]
+
 # 每个周期下发的 K 线数量上限（确保 EMA200 充分预热，且支持向左拖动和 zoom out 看更长历史）
 INTERVAL_BAR_LIMITS: dict[str, int] = {
     "1wk": 380,  # 约 7 年周线（预热 EMA200）
@@ -451,12 +462,28 @@ def build_morning_summary(
     force: bool = False,
     allow_network: bool = True,
 ) -> dict[str, Any]:
-    """晨间体温计总览：一次并发预热日线并算出 VIX + 中位数/均值 + 1年极端天数 + 板块快览。"""
-    syms = ["VIX"] + all_morning_symbols()
+    """晨间体温计总览：一次并发预热日线并算出 VIX + 中位数/均值 + 1年极端天数 + 全球宏观晴雨表。"""
+    macro_syms = [m["symbol"] for m in GLOBAL_MACRO_STRIP]
+    syms = ["VIX"] + macro_syms + all_morning_symbols()
     daily_map = market.prefetch_candles_batch(conn, syms, "1d", force=force, allow_network=allow_network)
 
     vix = _compute_vix_status(daily_map.get("VIX"))
     thermometer = _compute_breadth(daily_map)
+
+    global_macro: list[dict[str, Any]] = []
+    for item in GLOBAL_MACRO_STRIP:
+        d = daily_map.get(item["symbol"])
+        global_macro.append(
+            {
+                "symbol": item["symbol"],
+                "name": item["name"],
+                "group": item["group"],
+                "unit": item["unit"],
+                "lastPrice": d["lastPrice"] if d else None,
+                "changePct": d["changePct"] if d else None,
+                "available": bool(d and d.get("lastPrice") is not None),
+            }
+        )
 
     # 顺手给出 Step 1 指数和 Step 2 ETF 的最新日涨跌幅，便于顶部极速扫一眼
     quick_strip: list[dict[str, Any]] = []
@@ -530,6 +557,7 @@ def build_morning_summary(
         "regimeLabel": regime_label,
         "freshness": freshness,
         "vix": vix,
+        "globalMacro": global_macro,
         "thermometer": thermometer,
         "catalysts": catalyst_outlook,
         "quickStrip": quick_strip,

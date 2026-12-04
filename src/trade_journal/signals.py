@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from . import market
 
-CORE_SIGNAL_SYMBOLS = ("NDX", "SPX", "GOLD", "SILVER", "WTI", "BTC")
+CORE_SIGNAL_SYMBOLS = ("SPX", "DJI", "NDX", "GOLD", "SILVER", "WTI", "BTC", "ETH")
 VISIBLE_RANGE_BARS = 68  # 与主屏 4H/15m 默认可视 K 线数完全对齐（所见即所算）
 CN_TZ = ZoneInfo("Asia/Shanghai")
 
@@ -490,6 +490,55 @@ def analyze_symbol_signals(
     if fade_4h:
         badges.append({"text": fade_4h["label"], "tone": "bear" if fade_4h["bias"] == "short" else "bull"})
 
+    # 构造 2 列矩阵（4H 定方向 | 15M 入场点）的结构化摘要，空列留给前端显示 placeholder
+    col4h: list[dict[str, Any]] = []
+    if active_4h_wick:
+        col4h.append({
+            "id": f"{sym}:4h:{active_4h_wick['kind']}:{active_4h_wick['time']}",
+            "bias": active_4h_wick["bias"],
+            "badge": f"{'↘' if active_4h_wick['bias']=='short' else '⤴'} {active_4h_wick['label']}",
+            "timeCn": active_4h_wick["timeCn"],
+            "detail": f"影线占 {int(active_4h_wick['wickRatio'])}% · 区间 {r4h['posPct']}%",
+        })
+    if fade_4h:
+        dt_cn = datetime.fromtimestamp(int(fade_4h["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        col4h.append({
+            "id": f"{sym}:4h:{fade_4h['type']}:{fade_4h['time']}",
+            "bias": fade_4h["bias"],
+            "badge": fade_4h["label"],
+            "timeCn": dt_cn,
+            "detail": fade_4h["detail"],
+        })
+
+    col15m: list[dict[str, Any]] = []
+    if active_15m_wick:
+        aligned = bias_4h == active_15m_wick["bias"]
+        col15m.append({
+            "id": f"{sym}:15m:{active_15m_wick['kind']}:{active_15m_wick['time']}",
+            "bias": active_15m_wick["bias"],
+            "aligned": aligned,
+            "badge": f"{'🎯 ' if aligned else '🔔 '}{active_15m_wick['label']}",
+            "timeCn": active_15m_wick["timeCn"],
+            "detail": f"针尖 {active_15m_wick['high'] if active_15m_wick['bias']=='short' else active_15m_wick['low']} → {active_15m_wick['close']}",
+        })
+    if fade_15m and (bias_4h is None or fade_15m["bias"] == bias_4h):
+        dt_cn = datetime.fromtimestamp(int(fade_15m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        aligned_fade = bias_4h == fade_15m["bias"]
+        col15m.append({
+            "id": f"{sym}:15m:{fade_15m['type']}:{fade_15m['time']}",
+            "bias": fade_15m["bias"],
+            "aligned": aligned_fade,
+            "badge": f"{'🎯 ' if aligned_fade else ''}{fade_15m['label']}",
+            "timeCn": dt_cn,
+            "detail": fade_15m["detail"],
+        })
+
+    wait_hint = ""
+    if col4h and not col15m:
+        wait_hint = "等 15m 空信号…" if bias_4h == "short" else "等 15m 多信号…"
+    elif not col4h and col15m:
+        wait_hint = "暂无 4H 定调"
+
     return {
         "symbol": sym,
         "label": label,
@@ -501,6 +550,9 @@ def analyze_symbol_signals(
         "wicks15m": wicks_15m,
         "fade4h": fade_4h,
         "fade15m": fade_15m,
+        "col4h": col4h,
+        "col15m": col15m,
+        "waitHint": wait_hint,
         "badges": badges[:2],
         "alerts": alerts,
     }
@@ -515,10 +567,21 @@ def scan_core_signals(
     """扫描 6 大核心资产，返回最新 4H/15m 告警列表、各标的背景/信号摘要及行情同步心跳。"""
     all_alerts: list[dict[str, Any]] = []
     per_symbol: dict[str, Any] = {}
+    matrix: list[dict[str, Any]] = []
     for sym in symbols:
         info = analyze_symbol_signals(conn, sym, extended=extended)
         per_symbol[info["symbol"]] = info
         all_alerts.extend(info["alerts"])
+        matrix.append({
+            "symbol": info["symbol"],
+            "label": info["label"],
+            "bias4h": info["bias4h"],
+            "pos4h": (info.get("range4h") or {}).get("posPct"),
+            "wkPos": (info.get("wkBg") or {}).get("posPct"),
+            "col4h": info["col4h"],
+            "col15m": info["col15m"],
+            "waitHint": info["waitHint"],
+        })
     # 严格按 K 线时间倒序排列（最新触发的永远在最上方）
     all_alerts.sort(key=lambda a: (int(a.get("time") or 0), 1 if a["priority"] == "sniper" else 0), reverse=True)
 
@@ -583,5 +646,6 @@ def scan_core_signals(
             "MACD 顶/底背离",
         ],
         "alerts": all_alerts,
+        "matrix": matrix,
         "bySymbol": per_symbol,
     }
