@@ -3243,26 +3243,71 @@
     $('lightbox').addEventListener('click', () => $('lightbox').classList.add('hidden'));
 
     // Daily Briefing / Newsletter events
-    $('btnBriefingPdf')?.addEventListener('click', () => {
+    $('btnBriefingPdf')?.addEventListener('click', async () => {
+      const btn = $('btnBriefingPdf');
       if (S.briefingEditing) {
         S.briefingEditing = false;
         renderBriefingView();
+        await new Promise((r) => setTimeout(r, 400));
       }
-      // 先将所有实盘 Canvas 图表烘焙为高分 PNG，保证打印/保存 PDF 零丢图
-      briefingCharts.forEach((it) => {
-        try {
-          const img = it.card?.querySelector(`[data-bf-print="${CSS.escape(it.spec)}"]`);
-          if (img) img.src = it.chart.takeScreenshot().toDataURL('image/png');
-        } catch {}
-      });
-      const prevTitle = document.title;
-      document.title = S.briefingMode === 'playbook'
-        ? 'Trading-Playbook'
-        : `Daily-Market-Writeup-${S.briefingDate || S.today}`;
-      setTimeout(() => {
+      const reader = $('bfReader');
+      if (!reader) return;
+      const origTxt = btn?.textContent || '📄 保存 PDF';
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成 PDF…'; }
+      try {
+        // 先将所有实盘 Canvas 图表烘焙成高清 PNG，并克隆一份干净 DOM 发往后端直接生成 .pdf 下载
+        const shotMap = new Map();
+        briefingCharts.forEach((it) => {
+          try {
+            shotMap.set(it.spec, it.chart.takeScreenshot().toDataURL('image/png'));
+          } catch {}
+        });
+        const clone = reader.cloneNode(true);
+        clone.querySelectorAll('.bf-chart-card').forEach((card) => {
+          const sp = card.dataset.bfSpec || '';
+          const img = card.querySelector('.bf-print-img');
+          if (img && shotMap.has(sp)) img.setAttribute('src', shotMap.get(sp));
+          else if (img) img.remove();
+          card.querySelectorAll('.bf-chart-canvas, .bf-chart-acts').forEach((el) => el.remove());
+        });
+        const fileBase = S.briefingMode === 'playbook'
+          ? 'Trading-Playbook'
+          : `Daily-Market-Writeup-${S.briefingDate || S.today}`;
+        const res = await fetch('/api/briefings/export-pdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: fileBase,
+            html: clone.innerHTML,
+            dark_charts: document.documentElement.dataset.theme === 'dark',
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${fileBase}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast(`已直接下载 ${fileBase}.pdf ✓`);
+      } catch (e) {
+        // 若本地开发未装 WeasyPrint，则平滑回退到浏览器打印
+        toast('后端 PDF 引擎不可用，已切回打印导出');
+        briefingCharts.forEach((it) => {
+          try {
+            const img = it.card?.querySelector(`[data-bf-print="${CSS.escape(it.spec)}"]`);
+            if (img) img.src = it.chart.takeScreenshot().toDataURL('image/png');
+          } catch {}
+        });
         window.print();
-        setTimeout(() => { document.title = prevTitle; }, 600);
-      }, 120);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+      }
     });
     $('btnShowPlaybook')?.addEventListener('click', () => {
       S.briefingMode = 'playbook';

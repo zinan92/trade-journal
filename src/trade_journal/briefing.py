@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import html as html_lib
+import re
 import sqlite3
 from datetime import datetime
 from typing import Any
@@ -525,3 +527,213 @@ def list_briefings(conn: sqlite3.Connection, limit: int = 45) -> list[dict[str, 
         (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+class PdfExportUnavailableError(RuntimeError):
+    """Raised when server-side WeasyPrint is not installed."""
+
+
+def _pdf_safe_url_fetcher(url: str, timeout: int = 5, ssl_context: Any = None) -> dict[str, Any]:
+    """仅允许内联 base64 图片，完全阻断外链与本地文件读取。"""
+    import weasyprint  # type: ignore
+
+    if isinstance(url, str) and re.match(r"^data:image/(png|jpeg|jpg|webp);base64,", url):
+        return weasyprint.default_url_fetcher(url, timeout=timeout, ssl_context=ssl_context)
+    raise ValueError("Blocked non-data-image URL during PDF rendering")
+
+
+def render_briefing_pdf(
+    body_html: str,
+    *,
+    title: str = "Daily-Market-Writeup",
+    dark_charts: bool = True,
+) -> bytes:
+    """将早报 HTML（含烘焙后的实盘 K 线 PNG）直接渲染为矢量中文 A4 PDF 字节流。"""
+    try:
+        import weasyprint  # type: ignore
+    except ImportError as exc:
+        raise PdfExportUnavailableError("WeasyPrint 未安装") from exc
+
+    cleaned = re.sub(r"(?is)<(script|iframe|object|embed|style|link)[^>]*>.*?</\1>", "", body_html or "")
+    cleaned = re.sub(r"(?is)<(script|iframe|object|embed|link)[^>]*/?>", "", cleaned)
+    safe_title = html_lib.escape((title or "Daily-Market-Writeup").strip()[:120])
+
+    card_bg = "#0f141c" if dark_charts else "#ffffff"
+    card_head_bg = "#161b22" if dark_charts else "#f8fafc"
+    card_title_clr = "#f8fafc" if dark_charts else "#0f172a"
+    card_sub_clr = "#cbd5e1" if dark_charts else "#475569"
+    card_border = "#334155" if dark_charts else "#cbd5e1"
+
+    doc_html = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{safe_title}</title>
+<style>
+  @page {{
+    size: A4;
+    margin: 13mm 11mm 14mm 11mm;
+    @bottom-center {{
+      content: "{safe_title}  ·  Page " counter(page) " / " counter(pages);
+      font-family: "Noto Sans CJK SC", "PingFang SC", sans-serif;
+      font-size: 7.8pt;
+      color: #64748b;
+    }}
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", -apple-system, sans-serif;
+    font-size: 9.4pt;
+    line-height: 1.58;
+    color: #0f172a;
+    background: #ffffff;
+  }}
+  h1 {{
+    font-size: 16pt;
+    line-height: 1.3;
+    margin: 0 0 8px 0;
+    color: #0f172a;
+    break-after: avoid;
+    page-break-after: avoid;
+  }}
+  h2 {{
+    font-size: 12pt;
+    margin: 15px 0 7px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #cbd5e1;
+    color: #0f172a;
+    break-after: avoid;
+    page-break-after: avoid;
+  }}
+  h3 {{
+    font-size: 10.2pt;
+    margin: 11px 0 5px 0;
+    color: #1e293b;
+    break-after: avoid;
+    page-break-after: avoid;
+  }}
+  p {{ margin: 5px 0 7px 0; }}
+  hr {{ border: 0; border-top: 1px solid #e2e8f0; margin: 12px 0; }}
+  blockquote {{
+    margin: 6px 0 10px 0;
+    padding: 7px 11px;
+    border-left: 3px solid #2563eb;
+    background: #f8fafc;
+    border-radius: 0 6px 6px 0;
+    font-size: 8.8pt;
+    color: #334155;
+    break-inside: avoid;
+  }}
+  ul, ol {{ margin: 5px 0 9px 0; padding-left: 17px; }}
+  li {{ margin-bottom: 4px; }}
+  code {{
+    font-family: "DejaVu Sans Mono", "Menlo", monospace;
+    font-size: 8.3pt;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: #f1f5f9;
+    border: 0.6pt solid #cbd5e1;
+    color: #0f172a;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    margin: 7px 0 11px 0;
+    font-size: 8.3pt;
+    break-inside: avoid;
+  }}
+  tr {{ break-inside: avoid; }}
+  th, td {{
+    padding: 4.5px 6.5px;
+    border: 0.6pt solid #cbd5e1;
+    text-align: left;
+    vertical-align: top;
+  }}
+  th {{
+    background: #f1f5f9;
+    font-weight: 700;
+    color: #0f172a;
+    white-space: nowrap;
+  }}
+  li.bf-callout {{
+    list-style: none;
+    margin: 7px 0 9px -17px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: #eff6ff;
+    border: 0.7pt solid #93c5fd;
+    border-left: 3.5px solid #2563eb;
+    break-inside: avoid;
+  }}
+  li.bf-callout.tone-tight {{
+    background: #fef2f2;
+    border-color: #fca5a5;
+    border-left-color: #dc2626;
+  }}
+  li.bf-callout.tone-ease {{
+    background: #f0fdf4;
+    border-color: #86efac;
+    border-left-color: #16a34a;
+  }}
+  .hl-tight, .hl-ease, .hl-warn {{
+    display: inline;
+    padding: 0.5px 4.5px;
+    border-radius: 3.5px;
+    font-weight: 700;
+  }}
+  .hl-tight {{ background: #fee2e2; color: #b91c1c; }}
+  .hl-ease  {{ background: #dcfce7; color: #15803d; }}
+  .hl-warn  {{ background: #fef3c7; color: #b45309; }}
+
+  .bf-chart-grid {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    margin: 7px 0 11px 0;
+    break-inside: avoid;
+  }}
+  .bf-chart-card {{
+    border: 0.7pt solid {card_border};
+    border-radius: 7px;
+    background: {card_bg};
+    overflow: hidden;
+    margin-bottom: 6px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  .bf-chart-grid.cols-1 .bf-chart-card {{ width: 100%; }}
+  .bf-chart-grid.cols-2 .bf-chart-card {{ width: 49.2%; }}
+  .bf-chart-grid.cols-3 .bf-chart-card {{ width: 32.4%; }}
+  .bf-chart-head {{
+    padding: 4.5px 7px;
+    background: {card_head_bg};
+    border-bottom: 0.6pt solid {card_border};
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .bf-chart-title {{
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 8pt;
+    font-weight: 700;
+    color: {card_title_clr};
+  }}
+  .bf-chart-sub {{
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 7.3pt;
+    color: {card_sub_clr};
+  }}
+  .bf-chart-acts, .bf-chart-canvas {{ display: none !important; }}
+  .bf-print-img {{
+    display: block;
+    width: 100%;
+    height: auto;
+  }}
+</style>
+</head>
+<body>
+{cleaned}
+</body>
+</html>"""
+    return weasyprint.HTML(string=doc_html, url_fetcher=_pdf_safe_url_fetcher).write_pdf()

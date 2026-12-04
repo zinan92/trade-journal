@@ -43,6 +43,12 @@ class BriefingSaveReq(BaseModel):
     markdown: str = ""
 
 
+class BriefingPdfReq(BaseModel):
+    title: str = "Daily-Market-Writeup"
+    html: str = ""
+    dark_charts: bool = True
+
+
 class CommandReq(BaseModel):
     command: str
 
@@ -264,6 +270,31 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         """批量返回早报内嵌图表数据（1W 流动性 / 4H 定方向 / 15M 入场点标注）。"""
         spec_list = [x.strip() for x in specs.split(",") if x.strip()]
         return briefing.build_briefing_charts_bundle(conn, spec_list, extended=extended)
+
+    @app.post("/api/briefings/export-pdf")
+    def api_briefings_export_pdf(req: BriefingPdfReq) -> Response:
+        """将当前早报（含实盘 K 线截图）直接生成 A4 PDF 文件并触发浏览器直接下载。"""
+        html_str = (req.html or "").strip()
+        if not html_str:
+            raise HTTPException(400, "早报内容为空，无法导出 PDF")
+        if len(html_str.encode("utf-8")) > 12 * 1024 * 1024:
+            raise HTTPException(413, "导出内容过大")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", (req.title or "Daily-Market-Writeup").strip()).strip("-") or "Daily-Market-Writeup"
+        try:
+            pdf_bytes = briefing.render_briefing_pdf(
+                html_str,
+                title=safe_name,
+                dark_charts=bool(req.dark_charts),
+            )
+        except briefing.PdfExportUnavailableError as exc:
+            raise HTTPException(501, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(500, f"PDF 渲染失败：{exc}") from exc
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'},
+        )
 
     @app.get("/api/briefings/{brief_date}")
     def api_briefing_get(brief_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
