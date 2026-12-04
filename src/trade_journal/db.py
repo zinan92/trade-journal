@@ -227,6 +227,48 @@ def init_db(conn: sqlite3.Connection) -> None:
             edited_by_user INTEGER NOT NULL DEFAULT 0,
             updated_at     TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS daily_reviews (
+            review_date      TEXT PRIMARY KEY,
+            title            TEXT NOT NULL,
+            summary          TEXT NOT NULL DEFAULT '',
+            markdown         TEXT NOT NULL,
+            reflections_json TEXT NOT NULL DEFAULT '[]',
+            stats_json       TEXT NOT NULL DEFAULT '{}',
+            edited_by_user   INTEGER NOT NULL DEFAULT 0,
+            updated_at       TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS review_signals (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            review_date    TEXT NOT NULL,
+            symbol         TEXT NOT NULL,
+            signal_ts      INTEGER NOT NULL,
+            close_ts       INTEGER NOT NULL,
+            close_time_cn  TEXT NOT NULL,
+            direction      TEXT NOT NULL,
+            pattern_4h     TEXT NOT NULL DEFAULT '',
+            bias_4h        TEXT NOT NULL DEFAULT '',
+            aligned_4h     INTEGER NOT NULL DEFAULT 0,
+            signal_cat     TEXT NOT NULL,
+            pattern_15m    TEXT NOT NULL,
+            entry_price    REAL NOT NULL,
+            sl_price       REAL NOT NULL,
+            tp_price       REAL NOT NULL,
+            risk_pct       REAL NOT NULL,
+            exit_price     REAL NOT NULL,
+            exit_ts        INTEGER NOT NULL DEFAULT 0,
+            exit_time_cn   TEXT NOT NULL DEFAULT '',
+            outcome        TEXT NOT NULL,
+            pnl_r          REAL NOT NULL DEFAULT 0,
+            pnl_pct        REAL NOT NULL DEFAULT 0,
+            mfe_pct        REAL NOT NULL DEFAULT 0,
+            mae_pct        REAL NOT NULL DEFAULT 0,
+            user_verdict   TEXT NOT NULL DEFAULT '',
+            user_note      TEXT NOT NULL DEFAULT '',
+            UNIQUE(review_date, symbol, signal_cat, direction, signal_ts)
+        );
+        CREATE INDEX IF NOT EXISTS idx_review_signals_date ON review_signals(review_date);
         """
     )
     # 兼容老库无损迁移新增列

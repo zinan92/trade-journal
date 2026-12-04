@@ -79,10 +79,16 @@
     morningSummary: null,
     morningChartsCache: {},
     morningLoaded: false,
-    briefingMode: 'daily', // daily | playbook
+    briefingMode: 'daily', // daily | review | weekly | playbook
     briefingDate: null,
     briefingItems: [],
     briefingCurrent: null,
+    reviewItems: [],
+    reviewCurrent: null,
+    reviewAssetFilter: 'ALL',
+    reviewOnly4h: false,
+    weeklyData: null,
+    weeklySelected: '',
     briefingPlaybook: '',
     briefingEditing: false,
     zoomSymbol: null,
@@ -2617,19 +2623,21 @@
       const ln = lines[i];
       const tr = ln.trim();
       if (!tr) { i += 1; continue; }
-      const cm = tr.match(/^\[\[CHARTS:([^\]]+)\]\]$/);
+      const cm = tr.match(/^\[\[(CHARTS|REVIEW_CHARTS):([^\]]+)\]\]$/);
       if (cm) {
-        const specs = cm[1].split(',').map((x) => x.trim()).filter(Boolean);
+        const isRev = cm[1] === 'REVIEW_CHARTS';
+        const specs = cm[2].split(',').map((x) => x.trim()).filter(Boolean);
         const colCls = specs.length >= 3 ? 'cols-3' : (specs.length === 2 ? 'cols-2' : 'cols-1');
         const cards = specs.map((sp) => {
-          const [sym, iv] = sp.split(':');
+          const cleanSp = sp.split('@')[0];
+          const [sym, iv] = cleanSp.split(':');
           return `
-            <div class="bf-chart-card" data-bf-spec="${esc(sp)}">
+            <div class="bf-chart-card" data-bf-spec="${esc(sp)}"${isRev ? ' data-bf-review="1"' : ''}>
               <div class="bf-chart-head">
                 <span class="bf-chart-title" data-zsym="${esc(sym)}" title="点击打开 ${esc(sym)} 四联图">${esc(sym)} · ${esc((iv || '').toUpperCase())}</span>
                 <span class="bf-chart-sub" data-bf-sub="${esc(sp)}">加载中…</span>
                 <span class="bf-chart-acts">
-                  <button class="btn xs" type="button" data-bf-shot="${esc(sp)}" title="保存当前标注图为 PNG（方便发 Newsletter）">📷 存图</button>
+                  <button class="btn xs" type="button" data-bf-shot="${esc(sp)}" title="保存当前标注图为 PNG">📷 存图</button>
                 </span>
               </div>
               <div class="bf-chart-canvas" data-bf-canvas="${esc(sp)}"></div>
@@ -2698,34 +2706,327 @@
     return out.join('\n');
   }
 
+  function focusSignalOnReviewChart(sig) {
+    if (!sig) return;
+    const match = briefingCharts.find((it) => it.isReview15m && it.symbol === sig.symbol);
+    if (!match) return;
+    try {
+      (match.priceLines || []).forEach((pl) => {
+        try { match.series.removePriceLine(pl); } catch {}
+      });
+      match.priceLines = [
+        match.series.createPriceLine({
+          price: sig.entry_price, color: '#2563eb', lineWidth: 2,
+          lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true,
+          title: `Entry ${fmtPrice(sig.entry_price)}`,
+        }),
+        match.series.createPriceLine({
+          price: sig.sl_price, color: '#dc2626', lineWidth: 2,
+          lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true,
+          title: `SL -${sig.risk_pct}%`,
+        }),
+        match.series.createPriceLine({
+          price: sig.tp_price, color: '#16a34a', lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true,
+          title: `TP +2R`,
+        }),
+      ];
+      match.card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(`已在 ${sig.symbol} 15M 图上标出 ${sig.close_time_cn} Entry / SL / TP ✓`);
+    } catch {}
+  }
+
+  function renderReviewLedger() {
+    const mount = $('bfLedgerMount');
+    if (!mount) return;
+    if (S.briefingMode === 'weekly') {
+      renderWeeklyDashboard();
+      return;
+    }
+    if (S.briefingMode !== 'review' || !S.reviewCurrent) {
+      mount.classList.add('hidden');
+      mount.innerHTML = '';
+      return;
+    }
+    const rev = S.reviewCurrent;
+    const allSigs = rev.signals || [];
+    const st = rev.stats || {};
+    const ov = st.overall || { total: 0, win: 0, loss: 0, flat: 0, winRate: 0, netR: 0, netPct: 0 };
+    const al = st.aligned4h || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
+    const ht = st.humanTake || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
+    const assets = ['ALL', 'GOLD', 'SPX', 'NDX', 'DJI', 'SILVER', 'WTI', 'BTC', 'ETH'];
+    const filtered = allSigs.filter((s) => {
+      if (S.reviewAssetFilter !== 'ALL' && s.symbol !== S.reviewAssetFilter) return false;
+      if (S.reviewOnly4h && !s.aligned_4h) return false;
+      return true;
+    });
+    const fmtR = (r) => `${r >= 0 ? '+' : ''}${Number(r || 0).toFixed(1)}R`;
+    const fmtPct = (p) => `${p >= 0 ? '+' : ''}${Number(p || 0).toFixed(2)}%`;
+
+    const rowsHtml = filtered.length ? filtered.map((s) => {
+      const dirCls = s.direction === 'short' ? 'sell' : 'buy';
+      const dirTxt = s.direction === 'short' ? '空' : '多';
+      const outCls = s.outcome === 'win' ? 'win' : (s.outcome === 'loss' ? 'loss' : 'flat');
+      const outTxt = s.outcome === 'win' ? `✓ ${fmtR(s.pnl_r)}` : (s.outcome === 'loss' ? '✕ -1.0R' : '➖ 平');
+      const vTake = s.user_verdict === 'take';
+      const vSkip = s.user_verdict === 'skip';
+      return `
+        <tr data-rev-sig-id="${s.id}" class="rl-row" title="点击此行在下方 15M 图标出该笔 Entry / SL / TP">
+          <td class="mono">${esc((s.close_time_cn || '').slice(6))}</td>
+          <td class="mono"><strong>${esc(s.symbol)}</strong></td>
+          <td><span class="rl-dir ${dirCls}">${dirTxt}</span>${s.aligned_4h ? ' <span class="rl-al">4H共振</span>' : ''}</td>
+          <td class="rl-pat">${esc(s.pattern_4h || '—')}</td>
+          <td class="rl-pat"><strong>${esc(s.signal_cat)}</strong> · ${esc(s.pattern_15m)}</td>
+          <td class="mono">${fmtPrice(s.entry_price)}</td>
+          <td class="mono muted">${fmtPrice(s.sl_price)} <small>(${s.risk_pct}%)</small></td>
+          <td class="mono muted">${fmtPrice(s.tp_price)}</td>
+          <td class="mono">${fmtPrice(s.exit_price)} <small class="muted">${esc((s.exit_time_cn || '').slice(6))}</small></td>
+          <td class="mono"><span class="rl-out ${outCls}">${outTxt}</span> <small class="muted">${fmtPct(s.pnl_pct)}</small></td>
+          <td class="mono muted">+${Number(s.mfe_pct).toFixed(2)}% / -${Number(s.mae_pct).toFixed(2)}%</td>
+          <td class="rl-verdict-cell">
+            <button type="button" class="rl-vbtn take${vTake ? ' on' : ''}" data-verdict="take" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✓ 会进</button>
+            <button type="button" class="rl-vbtn skip${vSkip ? ' on' : ''}" data-verdict="skip" data-sid="${s.id}"${S.canEdit ? '' : ' disabled'}>✕ 跳过</button>
+          </td>
+        </tr>
+      `;
+    }).join('') : `<tr><td colspan="12" class="muted" style="text-align:center;padding:14px">当前筛选条件下无信号记录</td></tr>`;
+
+    mount.innerHTML = `
+      <div class="rl-kpi-grid">
+        <div class="rl-kpi">
+          <span>24h 全部信号</span>
+          <strong>${ov.total} 笔</strong>
+          <small>${ov.win}赢 / ${ov.loss}亏 / ${ov.flat}平 · 胜率 ${ov.winRate}%</small>
+        </div>
+        <div class="rl-kpi ${ov.netR >= 0 ? 'pos' : 'neg'}">
+          <span>Hypothetical P&amp;L</span>
+          <strong>${fmtR(ov.netR)}</strong>
+          <small>累计幅度 ${fmtPct(ov.netPct)}</small>
+        </div>
+        <div class="rl-kpi ${al.netR >= 0 ? 'pos' : 'neg'}">
+          <span>4H 同向共振</span>
+          <strong>${al.winRate}% (${fmtR(al.netR)})</strong>
+          <small>${al.total} 笔 · ${al.win}赢 / ${al.loss}亏</small>
+        </div>
+        <div class="rl-kpi">
+          <span>人工复核「✓ 会进」</span>
+          <strong>${ht.total ? `${ht.winRate}% (${fmtR(ht.netR)})` : '待你勾选'}</strong>
+          <small>${ht.total ? `${ht.total} 笔已选 · 对照盘感` : '点下方表格行标出图上 Entry/SL/TP'}</small>
+        </div>
+      </div>
+      <div class="rl-filter-bar">
+        <div class="rl-pills">
+          ${assets.map((a) => `<button type="button" class="rl-fpill${S.reviewAssetFilter === a ? ' on' : ''}" data-rfilter="${a}">${a === 'ALL' ? `全部 (${allSigs.length})` : a}</button>`).join('')}
+        </div>
+        <label class="rl-check"><input type="checkbox" id="chkReview4hOnly" ${S.reviewOnly4h ? 'checked' : ''}> 仅看 4H 共振</label>
+      </div>
+      <div class="rl-table-wrap">
+        <table class="rl-table">
+          <thead>
+            <tr>
+              <th>时间</th><th>资产</th><th>方向</th><th>4H 形态</th><th>15M 形态</th>
+              <th>Entry</th><th>SL (风险%)</th><th>TP (2R)</th><th>Exit</th>
+              <th>Hypothetical P&amp;L</th><th>MFE / MAE</th><th>你会进吗?</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+    mount.classList.remove('hidden');
+
+    mount.querySelectorAll('[data-rfilter]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.reviewAssetFilter = b.dataset.rfilter;
+        renderReviewLedger();
+      });
+    });
+    $('chkReview4hOnly')?.addEventListener('change', (ev) => {
+      S.reviewOnly4h = !!ev.target.checked;
+      renderReviewLedger();
+    });
+    mount.querySelectorAll('.rl-row').forEach((tr) => {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target.closest('.rl-vbtn')) return;
+        const sid = Number(tr.dataset.revSigId);
+        const sig = allSigs.find((x) => x.id === sid);
+        if (sig) focusSignalOnReviewChart(sig);
+      });
+    });
+    mount.querySelectorAll('.rl-vbtn').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (!S.canEdit) { toast('请先登录管理员再保存人工标注'); return; }
+        const sid = Number(btn.dataset.sid);
+        const curSig = allSigs.find((x) => x.id === sid);
+        const nextV = curSig && curSig.user_verdict === btn.dataset.verdict ? '' : btn.dataset.verdict;
+        try {
+          const res = await api('PATCH', `/api/reviews/signals/${sid}`, { user_verdict: nextV });
+          if (curSig) curSig.user_verdict = res.signal.user_verdict;
+          S.reviewCurrent.stats = res.stats;
+          renderReviewLedger();
+        } catch (e) {
+          toast(`保存失败：${e.message}`);
+        }
+      });
+    });
+  }
+
+  function renderWeeklyDashboard() {
+    const mount = $('bfLedgerMount');
+    if (!mount) return;
+    const wk = S.weeklyData;
+    if (!wk) {
+      mount.innerHTML = '<div class="muted" style="padding:14px">正在汇总本周复盘台账…</div>';
+      mount.classList.remove('hidden');
+      return;
+    }
+    const st = wk.stats || {};
+    const ov = st.overall || { total: 0, win: 0, loss: 0, flat: 0, winRate: 0, netR: 0, netPct: 0 };
+    const al = st.aligned4h || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
+    const ht = st.humanTake || { total: 0, win: 0, loss: 0, winRate: 0, netR: 0 };
+    const fmtR = (r) => `${r >= 0 ? '+' : ''}${Number(r || 0).toFixed(1)}R`;
+    const fmtPct = (p) => `${p >= 0 ? '+' : ''}${Number(p || 0).toFixed(2)}%`;
+
+    const assetRows = Object.entries(st.byAsset || {}).map(([sym, a]) => `
+      <tr>
+        <td class="mono"><strong>${esc(sym)}</strong></td>
+        <td class="mono">${a.total}</td>
+        <td class="mono">${a.win} / ${a.loss} / ${a.flat}</td>
+        <td class="mono">${a.winRate}%</td>
+        <td class="mono"><span class="rl-out ${a.netR >= 0 ? 'win' : 'loss'}">${fmtR(a.netR)}</span></td>
+        <td class="mono muted">${fmtPct(a.netPct)}</td>
+      </tr>
+    `).join('');
+
+    const catRows = Object.entries(st.byCategory || {}).map(([cat, a]) => `
+      <tr>
+        <td><strong>${esc(cat)}</strong></td>
+        <td class="mono">${a.total}</td>
+        <td class="mono">${a.win} / ${a.loss} / ${a.flat}</td>
+        <td class="mono">${a.winRate}%</td>
+        <td class="mono"><span class="rl-out ${a.netR >= 0 ? 'win' : 'loss'}">${fmtR(a.netR)}</span></td>
+      </tr>
+    `).join('');
+
+    const reflHtml = (wk.reflections || []).length ? wk.reflections.map((d) => `
+      <div class="wk-refl-day">
+        <div class="wk-refl-date">${esc(d.date)}</div>
+        <ol>${(d.items || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
+      </div>
+    `).join('') : '<div class="muted" style="font-size:13px">本周暂无每日候选反思记录。</div>';
+
+    const wkOpts = (wk.availableWeeks || []).map((w) => `<option value="${esc(w)}"${w === wk.week ? ' selected' : ''}>${esc(w)}</option>`).join('');
+    mount.innerHTML = `
+      <div class="wk-head">
+        <div>
+          <h2 style="margin:0 0 4px;border:0;padding:0">📊 每周系统迭代汇总 · ${esc(wk.week)}</h2>
+          <div class="muted" style="font-size:12.5px">日记录、周验证：拉通整周 Hypothetical P&amp;L 与每日反思池，只把跨多日验证有效的规律升级进 Playbook 与规则引擎。</div>
+        </div>
+        <select id="selWeeklyKey" class="wk-sel">${wkOpts}</select>
+      </div>
+      <div class="rl-kpi-grid">
+        <div class="rl-kpi"><span>本周复盘天数</span><strong>${(wk.days || []).length} 天</strong><small>共 ${ov.total} 笔 15M 信号</small></div>
+        <div class="rl-kpi ${ov.netR >= 0 ? 'pos' : 'neg'}"><span>本周 Hypothetical P&amp;L</span><strong>${fmtR(ov.netR)}</strong><small>胜率 ${ov.winRate}% · 累计 ${fmtPct(ov.netPct)}</small></div>
+        <div class="rl-kpi ${al.netR >= 0 ? 'pos' : 'neg'}"><span>4H 共振表现</span><strong>${al.winRate}% (${fmtR(al.netR)})</strong><small>${al.total} 笔 (${al.win}赢/${al.loss}亏)</small></div>
+        <div class="rl-kpi"><span>人工「✓ 会进」对照</span><strong>${ht.total ? `${ht.winRate}% (${fmtR(ht.netR)})` : '待勾选'}</strong><small>${ht.total} 笔已标注</small></div>
+      </div>
+      <div class="wk-grid">
+        <div>
+          <h3>按资产统计</h3>
+          <table class="rl-table">
+            <thead><tr><th>资产</th><th>信号数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th><th>净 %</th></tr></thead>
+            <tbody>${assetRows || '<tr><td colspan="6" class="muted">暂无数据</td></tr>'}</tbody>
+          </table>
+        </div>
+        <div>
+          <h3>按信号形态统计</h3>
+          <table class="rl-table">
+            <thead><tr><th>形态</th><th>信号数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th></tr></thead>
+            <tbody>${catRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="wk-refl-box">
+        <h3>🧪 本周每日候选反思池（周末筛选升级入 Playbook）</h3>
+        ${reflHtml}
+      </div>
+    `;
+    mount.classList.remove('hidden');
+    $('selWeeklyKey')?.addEventListener('change', (ev) => loadWeeklyReview(ev.target.value));
+  }
+
   function renderBriefingView() {
-    const isPb = S.briefingMode === 'playbook';
+    const mode = S.briefingMode;
+    const isPb = mode === 'playbook';
+    const isWk = mode === 'weekly';
+    const isRev = mode === 'review';
+    const isDaily = mode === 'daily';
+
     $('btnShowPlaybook')?.classList.toggle('on', isPb);
+    $('btnShowWeekly')?.classList.toggle('on', isWk);
+    $('bfModeSeg')?.classList.toggle('hidden', isPb || isWk);
+    document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.bfmode === mode);
+    });
+
+    // 合并早报与复盘的所有日期存档
+    const dateSet = new Set([
+      ...(S.briefingItems || []).map((x) => x.brief_date),
+      ...(S.reviewItems || []).map((x) => x.review_date),
+    ]);
+    const dates = [...dateSet].sort().reverse();
+    const bfByDate = new Map((S.briefingItems || []).map((x) => [x.brief_date, x]));
+    const rvByDate = new Map((S.reviewItems || []).map((x) => [x.review_date, x]));
+
     const list = $('briefingArchiveList');
     if (list) {
-      list.innerHTML = S.briefingItems.length ? S.briefingItems.map((it) => `
-        <button class="bs-item${!isPb && S.briefingDate === it.brief_date ? ' on' : ''}" data-bf-date="${esc(it.brief_date)}" type="button">
-          <span class="bs-item-date">${esc(it.brief_date)}${it.edited_by_user ? ' · 已润色' : ''}</span>
-          <span class="bs-item-title">${esc(it.title)}</span>
-        </button>
-      `).join('') : '<div class="muted" style="padding:10px;font-size:12px">暂无存档</div>';
+      list.innerHTML = dates.length ? dates.map((d) => {
+        const bf = bfByDate.get(d);
+        const rv = rvByDate.get(d);
+        const active = (isDaily || isRev) && S.briefingDate === d;
+        const ov = rv?.overall || {};
+        const rTag = ov.total ? `复盘 ${ov.netR >= 0 ? '+' : ''}${Number(ov.netR).toFixed(1)}R` : (rv ? '复盘' : '');
+        const subTitle = isRev ? (rv?.title || bf?.title || d) : (bf?.title || rv?.title || d);
+        return `
+          <button class="bs-item${active ? ' on' : ''}" data-bf-date="${esc(d)}" type="button">
+            <span class="bs-item-date">
+              <span>${esc(d)}</span>
+              <span class="bs-tags">
+                ${bf ? '<i class="bs-tag bf">早报</i>' : ''}
+                ${rTag ? `<i class="bs-tag rv">${esc(rTag)}</i>` : ''}
+              </span>
+            </span>
+            <span class="bs-item-title">${esc(subTitle)}</span>
+          </button>
+        `;
+      }).join('') : '<div class="muted" style="padding:10px;font-size:12px">暂无存档</div>';
       list.querySelectorAll('[data-bf-date]').forEach((btn) => {
-        btn.addEventListener('click', () => loadBriefingDate(btn.dataset.bfDate, false));
+        btn.addEventListener('click', () => {
+          const d = btn.dataset.bfDate;
+          if (S.briefingMode === 'review') loadReviewDate(d, false);
+          else loadBriefingDate(d, false);
+        });
       });
     }
 
-    const cur = S.briefingCurrent;
-    const md = isPb ? S.briefingPlaybook : (cur?.markdown || '');
+    const cur = isRev ? S.reviewCurrent : S.briefingCurrent;
+    const md = isPb ? S.briefingPlaybook : (isWk ? '' : (cur?.markdown || ''));
     const dateBadge = $('bfDateBadge');
     const updTxt = $('bfUpdatedTxt');
-    if (dateBadge) dateBadge.textContent = isPb ? '📖 方法论手册' : (cur?.brief_date || '--');
+    if (dateBadge) {
+      dateBadge.textContent = isPb ? '📖 Playbook' : (isWk ? `📊 ${S.weeklyData?.week || 'Weekly'}` : (S.briefingDate || '--'));
+    }
     if (updTxt) {
-      updTxt.textContent = isPb
-        ? '个人交易系统与赛道逻辑基准（100% 源自你确立的规则）'
-        : (cur ? `更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}${cur.edited_by_user ? ' · 已手动保存' : ' · 实时行情自动生成'}` : '加载中…');
+      if (isPb) updTxt.textContent = '个人交易系统与赛道逻辑基准（100% 源自你确立的规则）';
+      else if (isWk) updTxt.textContent = '周度汇总验证，防止按单日行情过度拟合';
+      else if (cur) updTxt.textContent = `更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}${cur.edited_by_user ? ' · 已润色' : ' · 自动生成'}`;
+      else updTxt.textContent = '加载中…';
     }
 
-    const canWrite = S.canEdit && !isPb;
+    const canWrite = S.canEdit && (isDaily || isRev);
+    $('btnBriefingCsv')?.classList.toggle('hidden', !(isRev || isWk));
+    $('btnBriefingCopy')?.classList.toggle('hidden', isWk);
     $('btnBriefingRegen')?.classList.toggle('hidden', !canWrite);
     $('btnBriefingEditToggle')?.classList.toggle('hidden', !canWrite);
     $('btnBriefingSave')?.classList.toggle('hidden', !(canWrite && S.briefingEditing));
@@ -2733,14 +3034,19 @@
       $('btnBriefingEditToggle').textContent = S.briefingEditing ? '👁 预览' : '✎ 编辑';
     }
 
-    $('bfReader').classList.toggle('hidden', S.briefingEditing && canWrite);
+    $('bfReader').classList.toggle('hidden', isWk || (S.briefingEditing && canWrite));
     $('bfEditorWrap').classList.toggle('hidden', !(S.briefingEditing && canWrite));
     if (S.briefingEditing && canWrite) {
       destroyBriefingCharts();
+      $('bfLedgerMount')?.classList.add('hidden');
       $('bfTitleIn').value = cur?.title || '';
       $('bfMarkdownIn').value = md;
+    } else if (isWk) {
+      destroyBriefingCharts();
+      renderWeeklyDashboard();
     } else {
       destroyBriefingCharts();
+      renderReviewLedger();
       $('bfReader').innerHTML = renderSimpleMarkdown(md);
       mountBriefingCharts();
     }
@@ -2755,8 +3061,13 @@
     reader.querySelectorAll('[data-zsym]').forEach((el) => {
       el.addEventListener('click', () => openZoomModal(el.dataset.zsym, 'mtf'));
     });
+    const isReviewCharts = nodes.some((n) => n.dataset.bfReview === '1');
+    const revDate = S.briefingDate || S.reviewCurrent?.review_date || S.today;
     try {
-      const res = await api('GET', `/api/briefings/charts?specs=${encodeURIComponent(specs.join(','))}&extended=${S.morningExt ? 'true' : 'false'}`);
+      const url = isReviewCharts
+        ? `/api/reviews/charts?review_date=${encodeURIComponent(revDate)}&specs=${encodeURIComponent(specs.join(','))}`
+        : `/api/briefings/charts?specs=${encodeURIComponent(specs.join(','))}&extended=${S.morningExt ? 'true' : 'false'}`;
+      const res = await api('GET', url);
       const map = res.charts || {};
       nodes.forEach((card) => {
         const sp = card.dataset.bfSpec;
@@ -2880,13 +3191,41 @@
             text: item.fade.label,
           });
         }
+        const revSigs = Array.isArray(item.reviewSignals) ? item.reviewSignals : [];
+        const priceLines = [];
+        if (iv === '15m' && revSigs.length) {
+          // 标出当日每笔 15M 信号触发点与结果（✓+2R / ✕-1R / 平），并在图上画出代表信号的 Entry/SL/TP
+          revSigs.forEach((rs) => {
+            const tMark = barTimes.has(rs.signal_ts) ? rs.signal_ts : (barTimes.has(rs.close_ts - 900) ? rs.close_ts - 900 : null);
+            if (!tMark) return;
+            const isShort = rs.direction === 'short';
+            const clr = rs.outcome === 'win' ? '#16a34a' : (rs.outcome === 'loss' ? '#dc2626' : '#64748b');
+            const outTag = rs.outcome === 'win' ? `✓+${Number(rs.pnl_r).toFixed(1)}R` : (rs.outcome === 'loss' ? '✕-1R' : '平');
+            markers.push({
+              time: tMark,
+              position: isShort ? 'aboveBar' : 'belowBar',
+              color: clr,
+              shape: isShort ? 'arrowDown' : 'arrowUp',
+              text: `${isShort ? '空' : '多'}${outTag}`,
+            });
+          });
+          // 默认把最新一条 4H共振（或最新一条）信号的 Entry / SL / TP 画在 15M 图上；点击上方台账任意行可切换
+          const focal = [...revSigs].reverse().find((x) => x.aligned_4h) || revSigs[revSigs.length - 1];
+          if (focal) {
+            priceLines.push(
+              series.createPriceLine({ price: focal.entry_price, color: '#2563eb', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `Entry ${fmtPrice(focal.entry_price)}` }),
+              series.createPriceLine({ price: focal.sl_price, color: '#dc2626', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `SL -${focal.risk_pct}%` }),
+              series.createPriceLine({ price: focal.tp_price, color: '#16a34a', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `TP +2R` }),
+            );
+          }
+        }
         if (markers.length) {
           markers.sort((a, b) => a.time - b.time);
           series.setMarkers(markers);
         }
-        const defVis = iv === '1wk' ? 78 : (iv === '4h' ? 115 : 88);
+        const defVis = iv === '1wk' ? 78 : (iv === '4h' ? 115 : (revSigs.length ? Math.min(bars.length, 120) : 88));
         resetChartAxes(chart, bars.length, defVis, rightPad);
-        briefingCharts.push({ chart, series, spec: sp, card });
+        briefingCharts.push({ chart, series, spec: sp, card, symbol: item.symbol, isReview15m: iv === '15m' && isReviewCharts, priceLines });
 
         const shotBtn = card.querySelector(`[data-bf-shot="${CSS.escape(sp)}"]`);
         shotBtn?.addEventListener('click', () => {
@@ -2907,16 +3246,35 @@
 
   async function loadBriefingIndex() {
     try {
-      const res = await api('GET', '/api/briefings');
-      S.briefingItems = res.items || [];
-      S.briefingPlaybook = res.playbook || '';
-      if (!S.briefingCurrent || S.briefingDate === res.today) {
-        S.briefingCurrent = res.current;
-        S.briefingDate = res.current?.brief_date || res.today;
+      const [bfRes, rvRes] = await Promise.all([
+        api('GET', '/api/briefings'),
+        api('GET', '/api/reviews').catch(() => ({ items: [], current: null })),
+      ]);
+      S.briefingItems = bfRes.items || [];
+      S.briefingPlaybook = bfRes.playbook || '';
+      S.reviewItems = rvRes.items || [];
+      if (!S.briefingCurrent || S.briefingDate === bfRes.today) {
+        S.briefingCurrent = bfRes.current;
+      }
+      if (!S.reviewCurrent && rvRes.current) {
+        S.reviewCurrent = rvRes.current;
+      }
+      if (!S.briefingDate) {
+        S.briefingDate = S.briefingMode === 'review'
+          ? (rvRes.current?.review_date || bfRes.current?.brief_date || bfRes.today)
+          : (bfRes.current?.brief_date || rvRes.current?.review_date || bfRes.today);
+      }
+      if (S.briefingMode === 'weekly') {
+        await loadWeeklyReview(S.weeklySelected);
+        return;
+      }
+      if (S.briefingMode === 'review' && S.briefingDate && S.reviewCurrent?.review_date !== S.briefingDate) {
+        await loadReviewDate(S.briefingDate, false);
+        return;
       }
       renderBriefingView();
     } catch (e) {
-      toast(`每日早报加载失败：${e.message}`);
+      toast(`早报/复盘加载失败：${e.message}`);
     }
   }
 
@@ -2929,9 +3287,39 @@
       S.briefingCurrent = res.item;
       S.briefingItems = res.items || S.briefingItems;
       renderBriefingView();
-      if (regenerate) toast('已按当前最新行情重新生成今日早报 ✓');
+      if (regenerate) toast('已按当前最新行情重新生成每日早报 ✓');
     } catch (e) {
       toast(`早报读取失败：${e.message}`);
+    }
+  }
+
+  async function loadReviewDate(dateStr, regenerate = false) {
+    S.briefingMode = 'review';
+    S.briefingEditing = false;
+    S.briefingDate = dateStr;
+    S.reviewAssetFilter = 'ALL';
+    try {
+      const res = await api('GET', `/api/reviews/${encodeURIComponent(dateStr)}?regenerate=${regenerate ? 'true' : 'false'}`);
+      S.reviewCurrent = res.item;
+      S.reviewItems = res.items || S.reviewItems;
+      renderBriefingView();
+      if (regenerate) toast('已按 24h 收盘 K 线重新回测生成当日复盘 ✓');
+    } catch (e) {
+      toast(`复盘读取失败：${e.message}`);
+    }
+  }
+
+  async function loadWeeklyReview(weekKey = '') {
+    S.briefingMode = 'weekly';
+    S.briefingEditing = false;
+    S.weeklySelected = weekKey;
+    try {
+      const res = await api('GET', `/api/reviews/weekly?week=${encodeURIComponent(weekKey || '')}`);
+      S.weeklyData = res;
+      S.weeklySelected = res.week || weekKey;
+      renderBriefingView();
+    } catch (e) {
+      toast(`每周汇总加载失败：${e.message}`);
     }
   }
 
@@ -3295,15 +3683,27 @@
           else if (img) img.remove();
           card.querySelectorAll('.bf-chart-canvas, .bf-chart-acts').forEach((el) => el.remove());
         });
+        // 复盘 / 周度模式一并把台账 KPI 与表格拼入 PDF
+        const ledger = $('bfLedgerMount');
+        let ledgerHtml = '';
+        if (ledger && !ledger.classList.contains('hidden')) {
+          const lClone = ledger.cloneNode(true);
+          lClone.querySelectorAll('.rl-filter-bar, .wk-sel').forEach((el) => el.remove());
+          ledgerHtml = lClone.innerHTML;
+        }
         const fileBase = S.briefingMode === 'playbook'
           ? 'Trading-Playbook'
-          : `Daily-Market-Writeup-${S.briefingDate || S.today}`;
+          : (S.briefingMode === 'weekly'
+            ? `Weekly-Iteration-${S.weeklyData?.week || S.today}`
+            : (S.briefingMode === 'review'
+              ? `Daily-Review-${S.briefingDate || S.today}`
+              : `Daily-Market-Writeup-${S.briefingDate || S.today}`));
         const res = await fetch('/api/briefings/export-pdf', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: fileBase,
-            html: clone.innerHTML,
+            html: `${ledgerHtml}${S.briefingMode === 'weekly' ? '' : clone.innerHTML}`,
             dark_charts: document.documentElement.dataset.theme === 'dark',
           }),
         });
@@ -3339,21 +3739,42 @@
       S.briefingEditing = false;
       renderBriefingView();
     });
+    $('btnShowWeekly')?.addEventListener('click', () => {
+      loadWeeklyReview(S.weeklySelected);
+    });
+    document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const targetMode = b.dataset.bfmode;
+        const d = S.briefingDate || S.today;
+        if (targetMode === 'review') loadReviewDate(d, false);
+        else loadBriefingDate(d, false);
+      });
+    });
+    $('btnBriefingCsv')?.addEventListener('click', () => {
+      const qs = S.briefingMode === 'weekly'
+        ? `week=${encodeURIComponent(S.weeklyData?.week || '')}`
+        : `review_date=${encodeURIComponent(S.briefingDate || S.today)}`;
+      window.location.href = `/api/reviews/export-csv?${qs}`;
+      toast('正在下载 Excel 兼容 CSV 台账 ✓');
+    });
     $('btnBriefingCopy')?.addEventListener('click', async () => {
+      const curObj = S.briefingMode === 'review' ? S.reviewCurrent : S.briefingCurrent;
       const rawMd = S.briefingMode === 'playbook'
         ? S.briefingPlaybook
-        : (S.briefingEditing ? $('bfMarkdownIn').value : (S.briefingCurrent?.markdown || ''));
+        : (S.briefingEditing ? $('bfMarkdownIn').value : (curObj?.markdown || ''));
       if (!rawMd) return;
-      const md = rawMd.replace(/^\[\[CHARTS:([^\]]+)\]\]$/gm, (_, g) => `> [配图：${g.split(',').map((x) => x.trim().replace(':', ' ').toUpperCase()).join(' / ')}]`);
+      const md = rawMd.replace(/^\[\[(?:CHARTS|REVIEW_CHARTS):([^\]]+)\]\]$/gm, (_, g) => `> [配图：${g.split(',').map((x) => x.trim().split('@')[0].replace(':', ' ').toUpperCase()).join(' / ')}]`);
       try {
         await navigator.clipboard.writeText(md);
-        toast('已复制完整 Markdown，可直接粘贴发 Newsletter ✓');
+        toast('已复制完整 Markdown ✓');
       } catch {
         toast('复制失败，请进入编辑框手动复制');
       }
     });
     $('btnBriefingRegen')?.addEventListener('click', () => {
-      if (S.briefingDate) loadBriefingDate(S.briefingDate, true);
+      if (!S.briefingDate) return;
+      if (S.briefingMode === 'review') loadReviewDate(S.briefingDate, true);
+      else loadBriefingDate(S.briefingDate, true);
     });
     $('btnBriefingEditToggle')?.addEventListener('click', () => {
       S.briefingEditing = !S.briefingEditing;
@@ -3362,15 +3783,27 @@
     $('btnBriefingSave')?.addEventListener('click', async () => {
       if (!S.briefingDate || !S.canEdit) return;
       try {
-        const res = await api('PUT', `/api/briefings/${encodeURIComponent(S.briefingDate)}`, {
-          title: $('bfTitleIn').value,
-          markdown: $('bfMarkdownIn').value,
-        });
-        S.briefingCurrent = res.item;
-        S.briefingItems = res.items || S.briefingItems;
-        S.briefingEditing = false;
-        renderBriefingView();
-        toast('今日早报已保存 ✓');
+        if (S.briefingMode === 'review') {
+          const res = await api('PUT', `/api/reviews/${encodeURIComponent(S.briefingDate)}`, {
+            title: $('bfTitleIn').value,
+            markdown: $('bfMarkdownIn').value,
+          });
+          S.reviewCurrent = res.item;
+          S.reviewItems = res.items || S.reviewItems;
+          S.briefingEditing = false;
+          renderBriefingView();
+          toast('当日复盘已保存 ✓');
+        } else {
+          const res = await api('PUT', `/api/briefings/${encodeURIComponent(S.briefingDate)}`, {
+            title: $('bfTitleIn').value,
+            markdown: $('bfMarkdownIn').value,
+          });
+          S.briefingCurrent = res.item;
+          S.briefingItems = res.items || S.briefingItems;
+          S.briefingEditing = false;
+          renderBriefingView();
+          toast('今日早报已保存 ✓');
+        }
       } catch (e) {
         toast(`保存失败：${e.message}`);
       }
@@ -3763,8 +4196,17 @@
     }
 
     const params = new URLSearchParams(window.location.search);
-    const initialView = params.get('view') || 'morning';
-    switchView(initialView);
+    const rawView = params.get('view') || 'morning';
+    if (rawView === 'review') {
+      S.briefingMode = 'review';
+      if (params.get('date')) S.briefingDate = params.get('date');
+      switchView('briefing');
+    } else if (rawView === 'weekly') {
+      S.briefingMode = 'weekly';
+      switchView('briefing');
+    } else {
+      switchView(rawView);
+    }
     startAutoRefreshLoop();
     pollSignalRadar({ initial: true });
   }

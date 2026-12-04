@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, briefing, db, events, market, morning, mtf, radar, signals
+from . import ai, auth, briefing, db, events, market, morning, mtf, radar, review, signals
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -47,6 +47,17 @@ class BriefingPdfReq(BaseModel):
     title: str = "Daily-Market-Writeup"
     html: str = ""
     dark_charts: bool = True
+
+
+class ReviewSaveReq(BaseModel):
+    title: str = ""
+    markdown: str = ""
+    reflections: list[str] | None = None
+
+
+class ReviewSignalPatchReq(BaseModel):
+    user_verdict: str | None = None  # take | skip | ""
+    user_note: str | None = None
 
 
 class CommandReq(BaseModel):
@@ -309,6 +320,77 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         target = db.today_str() if brief_date == "today" else brief_date
         item = briefing.save_briefing(conn, target, req.title, req.markdown)
         return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
+
+    # ---------- Daily System Review, Hypothetical P&L Ledger, Excel Export & Weekly Iteration ----------
+    @app.get("/api/reviews")
+    def api_reviews_list() -> dict[str, Any]:
+        """返回全部每日复盘存档列表；如尚未生成则默认列出最新一日（若有 2026-12-04 或今日）。"""
+        items = review.list_reviews(conn)
+        default_date = items[0]["review_date"] if items else db.today_str()
+        current = review.get_or_create_review(conn, default_date, regenerate=False)
+        return {
+            "ok": True,
+            "today": db.today_str(),
+            "current": current,
+            "items": review.list_reviews(conn),
+        }
+
+    @app.get("/api/reviews/weekly")
+    def api_reviews_weekly(week: str = "") -> dict[str, Any]:
+        """按周汇总 Hypothetical P&L 台账与候选反思池，用于每周迭代决策。"""
+        return review.build_weekly_iteration_summary(conn, week_key=week.strip())
+
+    @app.get("/api/reviews/charts")
+    def api_reviews_charts(review_date: str = "", specs: str = "") -> dict[str, Any]:
+        target = review_date.strip() or db.today_str()
+        spec_list = [x.strip() for x in specs.split(",") if x.strip()]
+        return review.build_review_charts_bundle(conn, target, spec_list)
+
+    @app.get("/api/reviews/export-csv")
+    def api_reviews_export_csv(review_date: str = "", week: str = "") -> Response:
+        """导出 Excel 兼容的 UTF-8 BOM CSV（支持单日或整周 Hypothetical P&L 台账）。"""
+        fname, raw = review.export_signals_csv(
+            conn,
+            review_date=review_date.strip() or None,
+            week_key=week.strip() or None,
+        )
+        return Response(
+            content=raw,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    @app.get("/api/reviews/{review_date}")
+    def api_review_get(review_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
+        allow_regen = bool(regenerate and (request is None or auth.is_admin_request(request)))
+        target = db.today_str() if review_date == "today" else review_date
+        item = review.get_or_create_review(conn, target, regenerate=allow_regen)
+        return {"ok": True, "item": item, "items": review.list_reviews(conn)}
+
+    @app.put("/api/reviews/{review_date}")
+    def api_review_save(review_date: str, req: ReviewSaveReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
+        target = db.today_str() if review_date == "today" else review_date
+        item = review.save_review(conn, target, req.title, req.markdown, req.reflections)
+        return {"ok": True, "item": item, "items": review.list_reviews(conn)}
+
+    @app.patch("/api/reviews/signals/{signal_id}")
+    def api_review_signal_patch(signal_id: int, req: ReviewSignalPatchReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
+        updated = review.update_signal_verdict(
+            conn,
+            signal_id,
+            user_verdict=req.user_verdict,
+            user_note=req.user_note,
+        )
+        if not updated:
+            raise HTTPException(404, "复盘信号记录不存在")
+        sigs = review.list_review_signals(conn, updated["review_date"])
+        return {
+            "ok": True,
+            "signal": updated,
+            "stats": review.compute_ledger_stats(sigs),
+        }
 
     @app.post("/api/command")
     def api_command(req: CommandReq, request: Request) -> dict[str, Any]:

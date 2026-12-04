@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=36">
+  <link rel="stylesheet" href="/css/app.css?v=38">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -20,7 +20,7 @@
       <button class="nav-btn on" data-view="morning" id="navMorningBtn">
         ☀ 盘前计划 <span id="planNavDot" class="plan-dot" title="今日盘前计划状态"></span>
       </button>
-      <button class="nav-btn" data-view="briefing" id="navBriefingBtn">📰 每日早报</button>
+      <button class="nav-btn" data-view="briefing" id="navBriefingBtn">📰 早报 &amp; 复盘</button>
       <button class="nav-btn" data-view="journal">📝 盘后复盘</button>
       <button class="nav-btn" data-view="rules">📅 日历与统计</button>
     </nav>
@@ -149,17 +149,21 @@
     </div>
   </main>
 
-  <!-- 视图二：📰 每日早报 / Daily Market Write-up & Newsletter（按个人逻辑自动拆解 + 存档 + 一键复制外发） -->
+  <!-- 视图二：📰 早报 & 复盘（Daily Market Write-up + Daily Review 24h 系统台账 + Weekly 迭代汇总 + Playbook） -->
   <main id="viewBriefing" class="briefing-layout hidden">
     <aside class="briefing-sidebar">
       <div class="bs-head">
-        <span>📰 每日市场早报</span>
+        <span>📰 早报 &amp; 复盘档案</span>
       </div>
       <button id="btnShowPlaybook" class="bs-playbook-btn" type="button">
         <strong>📖 交易逻辑手册（Playbook）</strong>
         <span>四级别嵌套 &amp; 9 大赛道框架</span>
       </button>
-      <div class="bs-subhead">按日存档（Daily Write-up）</div>
+      <button id="btnShowWeekly" class="bs-playbook-btn" type="button" style="margin-top:0">
+        <strong>📊 每周迭代汇总（Weekly）</strong>
+        <span>Hypothetical P&amp;L &amp; 候选反思池</span>
+      </button>
+      <div class="bs-subhead">按日存档（早报 ｜ 复盘）</div>
       <div id="briefingArchiveList" class="bs-list">
         <div class="muted" style="padding:12px;font-size:12px">加载中…</div>
       </div>
@@ -170,19 +174,25 @@
         <div class="bf-toolbar">
           <div class="bf-meta">
             <span id="bfDateBadge" class="bf-badge">--</span>
-            <span id="bfUpdatedTxt" class="muted" style="font-size:12px">正在生成今日早报…</span>
+            <div class="seg" id="bfModeSeg" title="在同一日期下切换每日早报与当日复盘">
+              <button class="on" data-bfmode="daily" type="button">☀ 早报</button>
+              <button data-bfmode="review" type="button">🌙 复盘</button>
+            </div>
+            <span id="bfUpdatedTxt" class="muted" style="font-size:12px">正在加载…</span>
           </div>
           <div class="bf-actions">
-            <button id="btnBriefingPdf" class="btn xs" type="button" title="导出带全部实盘标注图的排版 PDF">📄 保存 PDF</button>
-            <button id="btnBriefingCopy" class="btn xs primary" type="button" title="复制完整 Markdown，可直接发 Substack / 公众号 / X">📋 复制 Newsletter</button>
-            <button id="btnBriefingRegen" class="btn xs" type="button" title="按当前最新行情与信号重新生成今日早报">↻ 用最新行情重生成</button>
+            <button id="btnBriefingCsv" class="btn xs hidden" type="button" title="导出 Excel 兼容 CSV 台账（含 Entry/SL/TP/Exit/Hypothetical P&L）">📥 导出 Excel</button>
+            <button id="btnBriefingPdf" class="btn xs" type="button" title="直接下载带全部实盘标注图的排版 PDF">📄 保存 PDF</button>
+            <button id="btnBriefingCopy" class="btn xs primary" type="button" title="复制完整 Markdown">📋 复制 Markdown</button>
+            <button id="btnBriefingRegen" class="btn xs" type="button" title="按当前最新行情重新生成">↻ 重新生成</button>
             <button id="btnBriefingEditToggle" class="btn xs" type="button" title="切换手动润色与阅读预览">✎ 编辑</button>
             <button id="btnBriefingSave" class="btn xs primary hidden" type="button">💾 保存</button>
           </div>
         </div>
+        <div id="bfLedgerMount" class="bf-ledger-mount hidden"></div>
         <div id="bfReader" class="bf-reader"></div>
         <div id="bfEditorWrap" class="bf-editor-wrap hidden">
-          <input id="bfTitleIn" class="bf-title-in" type="text" placeholder="早报标题…">
+          <input id="bfTitleIn" class="bf-title-in" type="text" placeholder="标题…">
           <textarea id="bfMarkdownIn" class="bf-md-in" rows="24" placeholder="Markdown 正文…"></textarea>
         </div>
       </article>
@@ -547,6 +557,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=37"></script>
+  <script src="/js/app.js?v=38"></script>
 </body>
 </html>

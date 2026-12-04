@@ -751,6 +751,33 @@ def render_briefing_pdf(
     width: 100%;
     height: auto;
   }}
+  .rl-kpi-grid {{
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 6px 0 10px 0;
+    break-inside: avoid;
+  }}
+  .rl-kpi {{
+    flex: 1;
+    border: 0.6pt solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: #f8fafc;
+  }}
+  .rl-kpi span {{ display: block; font-size: 7.5pt; color: #64748b; }}
+  .rl-kpi strong {{ display: block; font-size: 11.5pt; color: #0f172a; margin: 2px 0; }}
+  .rl-kpi.pos strong {{ color: #15803d; }}
+  .rl-kpi.neg strong {{ color: #b91c1c; }}
+  .rl-kpi small {{ display: block; font-size: 7pt; color: #64748b; }}
+  .rl-table-wrap {{ margin: 6px 0 12px 0; }}
+  .rl-table {{ font-size: 7.2pt; }}
+  .rl-table th, .rl-table td {{ padding: 3px 4px; }}
+  .rl-out.win {{ background: #dcfce7; color: #15803d; padding: 1px 3px; border-radius: 3px; font-weight: 700; }}
+  .rl-out.loss {{ background: #fee2e2; color: #b91c1c; padding: 1px 3px; border-radius: 3px; font-weight: 700; }}
+  .rl-dir.sell {{ background: #fee2e2; color: #b91c1c; padding: 1px 3px; border-radius: 3px; font-weight: 700; }}
+  .rl-dir.buy {{ background: #dcfce7; color: #15803d; padding: 1px 3px; border-radius: 3px; font-weight: 700; }}
+  .rl-vbtn {{ display: none; }}
 </style>
 </head>
 <body>

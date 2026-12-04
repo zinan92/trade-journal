@@ -851,6 +851,64 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     assert any("吞没" in item["badge"] and item.get("aligned") is True for item in gold_row["col15m"])
 
 
+def test_daily_review_hypothetical_pnl_csv_and_weekly_api(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from trade_journal import db, market, review
+    from trade_journal.app import create_app
+
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
+    monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")
+    app = create_app(db_path=tmp_path / "journal.db")
+    conn = db.connect(tmp_path / "journal.db")
+    db.init_db(conn)
+
+    tz = ZoneInfo("Asia/Shanghai")
+    base_ts = int(datetime(2026, 12, 4, 0, 0, tzinfo=tz).timestamp())
+    # 构造前段 45 根 + 当日大尺寸看跌吞没 + 后续下跌止盈的 15m 序列
+    bars_15m = []
+    for i in range(-45, 0):
+        px = 3650 + (i % 8) * 6.0
+        bars_15m.append({"time": base_ts + i * 900, "open": px - 2, "high": px + 4, "low": px - 4, "close": px + 1, "volume": 500})
+    # 当日 00:00 冲高 + 00:15 大阴线吞没
+    bars_15m.append({"time": base_ts, "open": 3692.0, "high": 3708.0, "low": 3690.0, "close": 3706.0, "volume": 900})
+    bars_15m.append({"time": base_ts + 900, "open": 3707.0, "high": 3712.0, "low": 3682.0, "close": 3685.0, "volume": 1400})
+    # 后续大跌触发 2R 止盈
+    for k in range(2, 10):
+        px = 3682.0 - k * 14.0
+        bars_15m.append({"time": base_ts + k * 900, "open": px + 4, "high": px + 6, "low": px - 6, "close": px - 2, "volume": 800})
+    market.save_candles(conn, "GOLD", "15m", bars_15m, yahoo_sym="GC=F", exchange="CMX")
+    conn.close()
+
+    client = TestClient(app)
+    r = client.get("/api/reviews/2026-12-04?regenerate=true")
+    assert r.status_code == 200
+    item = r.json()["item"]
+    assert item["review_date"] == "2026-12-04"
+    assert len(item["signals"]) >= 1
+    sig = item["signals"][0]
+    assert sig["symbol"] == "GOLD"
+    assert sig["outcome"] == "win" and sig["pnl_r"] >= 1.5
+
+    # 测试人工标注「会进」与统计实时重算
+    rp = client.patch(f"/api/reviews/signals/{sig['id']}", json={"user_verdict": "take", "user_note": "形态很干净"})
+    assert rp.status_code == 200
+    assert rp.json()["signal"]["user_verdict"] == "take"
+    assert rp.json()["stats"]["humanTake"]["total"] == 1
+
+    # 测试 Excel UTF-8 BOM CSV 导出
+    rcsv = client.get("/api/reviews/export-csv?review_date=2026-12-04")
+    assert rcsv.status_code == 200
+    assert rcsv.content.startswith(b"\xef\xbb\xbf")
+    assert "Hypothetical P&L (R)".encode("utf-8") in rcsv.content
+
+    # 测试每周汇总端点
+    rwk = client.get("/api/reviews/weekly")
+    assert rwk.status_code == 200
+    assert rwk.json()["week"] == "2026-W49"
+    assert rwk.json()["stats"]["overall"]["total"] >= 1
+
+
 
 
 
