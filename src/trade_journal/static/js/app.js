@@ -79,6 +79,12 @@
     morningSummary: null,
     morningChartsCache: {},
     morningLoaded: false,
+    briefingMode: 'daily', // daily | playbook
+    briefingDate: null,
+    briefingItems: [],
+    briefingCurrent: null,
+    briefingPlaybook: '',
+    briefingEditing: false,
     zoomSymbol: null,
     zoomInterval: 'mtf',
     zoomSide: 'auto',
@@ -2520,10 +2526,148 @@
     });
   }
 
+  // ---------- Daily Market Write-up / Newsletter & Playbook ----------
+  function renderSimpleMarkdown(md) {
+    const src = String(md || '').replace(/\r\n/g, '\n');
+    const inlineFmt = (s) => esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    const lines = src.split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const ln = lines[i];
+      const tr = ln.trim();
+      if (!tr) { i += 1; continue; }
+      if (tr === '---' || tr === '***') { out.push('<hr>'); i += 1; continue; }
+      if (tr.startsWith('### ')) { out.push(`<h3>${inlineFmt(tr.slice(4))}</h3>`); i += 1; continue; }
+      if (tr.startsWith('## ')) { out.push(`<h2>${inlineFmt(tr.slice(3))}</h2>`); i += 1; continue; }
+      if (tr.startsWith('# ')) { out.push(`<h1>${inlineFmt(tr.slice(2))}</h1>`); i += 1; continue; }
+      if (tr.startsWith('>')) {
+        const bq = [];
+        while (i < lines.length && lines[i].trim().startsWith('>')) {
+          bq.push(inlineFmt(lines[i].trim().replace(/^>\s?/, '')));
+          i += 1;
+        }
+        out.push(`<blockquote>${bq.join('<br>')}</blockquote>`);
+        continue;
+      }
+      if (tr.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().startsWith('|') && lines[i + 1].includes('---')) {
+        const parseCells = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => inlineFmt(c.trim()));
+        const headers = parseCells(lines[i]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          rows.push(parseCells(lines[i]));
+          i += 1;
+        }
+        out.push(`<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        continue;
+      }
+      if (/^[-*]\s+/.test(tr)) {
+        const items = [];
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          items.push(`<li>${inlineFmt(lines[i].trim().replace(/^[-*]\s+/, ''))}</li>`);
+          i += 1;
+        }
+        out.push(`<ul>${items.join('')}</ul>`);
+        continue;
+      }
+      if (/^\d+\.\s+/.test(tr)) {
+        const items = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          items.push(`<li>${inlineFmt(lines[i].trim().replace(/^\d+\.\s+/, ''))}</li>`);
+          i += 1;
+        }
+        out.push(`<ol>${items.join('')}</ol>`);
+        continue;
+      }
+      out.push(`<p>${inlineFmt(tr)}</p>`);
+      i += 1;
+    }
+    return out.join('\n');
+  }
+
+  function renderBriefingView() {
+    const isPb = S.briefingMode === 'playbook';
+    $('btnShowPlaybook')?.classList.toggle('on', isPb);
+    const list = $('briefingArchiveList');
+    if (list) {
+      list.innerHTML = S.briefingItems.length ? S.briefingItems.map((it) => `
+        <button class="bs-item${!isPb && S.briefingDate === it.brief_date ? ' on' : ''}" data-bf-date="${esc(it.brief_date)}" type="button">
+          <span class="bs-item-date">${esc(it.brief_date)}${it.edited_by_user ? ' · 已润色' : ''}</span>
+          <span class="bs-item-title">${esc(it.title)}</span>
+        </button>
+      `).join('') : '<div class="muted" style="padding:10px;font-size:12px">暂无存档</div>';
+      list.querySelectorAll('[data-bf-date]').forEach((btn) => {
+        btn.addEventListener('click', () => loadBriefingDate(btn.dataset.bfDate, false));
+      });
+    }
+
+    const cur = S.briefingCurrent;
+    const md = isPb ? S.briefingPlaybook : (cur?.markdown || '');
+    const dateBadge = $('bfDateBadge');
+    const updTxt = $('bfUpdatedTxt');
+    if (dateBadge) dateBadge.textContent = isPb ? '📖 方法论手册' : (cur?.brief_date || '--');
+    if (updTxt) {
+      updTxt.textContent = isPb
+        ? '个人交易系统与赛道逻辑基准（100% 源自你确立的规则）'
+        : (cur ? `更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}${cur.edited_by_user ? ' · 已手动保存' : ' · 实时行情自动生成'}` : '加载中…');
+    }
+
+    const canWrite = S.canEdit && !isPb;
+    $('btnBriefingRegen')?.classList.toggle('hidden', !canWrite);
+    $('btnBriefingEditToggle')?.classList.toggle('hidden', !canWrite);
+    $('btnBriefingSave')?.classList.toggle('hidden', !(canWrite && S.briefingEditing));
+    if ($('btnBriefingEditToggle')) {
+      $('btnBriefingEditToggle').textContent = S.briefingEditing ? '👁 预览' : '✎ 编辑';
+    }
+
+    $('bfReader').classList.toggle('hidden', S.briefingEditing && canWrite);
+    $('bfEditorWrap').classList.toggle('hidden', !(S.briefingEditing && canWrite));
+    if (S.briefingEditing && canWrite) {
+      $('bfTitleIn').value = cur?.title || '';
+      $('bfMarkdownIn').value = md;
+    } else {
+      $('bfReader').innerHTML = renderSimpleMarkdown(md);
+    }
+  }
+
+  async function loadBriefingIndex() {
+    try {
+      const res = await api('GET', '/api/briefings');
+      S.briefingItems = res.items || [];
+      S.briefingPlaybook = res.playbook || '';
+      if (!S.briefingCurrent || S.briefingDate === res.today) {
+        S.briefingCurrent = res.current;
+        S.briefingDate = res.current?.brief_date || res.today;
+      }
+      renderBriefingView();
+    } catch (e) {
+      toast(`每日早报加载失败：${e.message}`);
+    }
+  }
+
+  async function loadBriefingDate(dateStr, regenerate = false) {
+    S.briefingMode = 'daily';
+    S.briefingEditing = false;
+    S.briefingDate = dateStr;
+    try {
+      const res = await api('GET', `/api/briefings/${encodeURIComponent(dateStr)}?regenerate=${regenerate ? 'true' : 'false'}`);
+      S.briefingCurrent = res.item;
+      S.briefingItems = res.items || S.briefingItems;
+      renderBriefingView();
+      if (regenerate) toast('已按当前最新行情重新生成今日早报 ✓');
+    } catch (e) {
+      toast(`早报读取失败：${e.message}`);
+    }
+  }
+
   function switchView(name) {
-    const view = ['morning', 'journal', 'rules'].includes(name) ? name : 'morning';
+    const view = ['morning', 'briefing', 'journal', 'rules'].includes(name) ? name : 'morning';
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
     $('viewMorning').classList.toggle('hidden', view !== 'morning');
+    $('viewBriefing').classList.toggle('hidden', view !== 'briefing');
     $('viewJournal').classList.toggle('hidden', view !== 'journal');
     $('viewRules').classList.toggle('hidden', view !== 'rules');
     // 盘前波动教练只属于盘前计划，切走时自动收起抽屉
@@ -2532,6 +2676,9 @@
       syncPlanNavDot();
       if (!S.morningLoaded) loadMorningDesk({ force: false });
       else syncCoachBadgeAndFreshness();
+    }
+    if (view === 'briefing') {
+      loadBriefingIndex();
     }
     if (view === 'journal') {
       renderEditor();
@@ -2847,6 +2994,48 @@
       ev.target.value = '';
     });
     $('lightbox').addEventListener('click', () => $('lightbox').classList.add('hidden'));
+
+    // Daily Briefing / Newsletter events
+    $('btnShowPlaybook')?.addEventListener('click', () => {
+      S.briefingMode = 'playbook';
+      S.briefingEditing = false;
+      renderBriefingView();
+    });
+    $('btnBriefingCopy')?.addEventListener('click', async () => {
+      const md = S.briefingMode === 'playbook'
+        ? S.briefingPlaybook
+        : (S.briefingEditing ? $('bfMarkdownIn').value : (S.briefingCurrent?.markdown || ''));
+      if (!md) return;
+      try {
+        await navigator.clipboard.writeText(md);
+        toast('已复制完整 Markdown，可直接粘贴发 Newsletter ✓');
+      } catch {
+        toast('复制失败，请进入编辑框手动复制');
+      }
+    });
+    $('btnBriefingRegen')?.addEventListener('click', () => {
+      if (S.briefingDate) loadBriefingDate(S.briefingDate, true);
+    });
+    $('btnBriefingEditToggle')?.addEventListener('click', () => {
+      S.briefingEditing = !S.briefingEditing;
+      renderBriefingView();
+    });
+    $('btnBriefingSave')?.addEventListener('click', async () => {
+      if (!S.briefingDate || !S.canEdit) return;
+      try {
+        const res = await api('PUT', `/api/briefings/${encodeURIComponent(S.briefingDate)}`, {
+          title: $('bfTitleIn').value,
+          markdown: $('bfMarkdownIn').value,
+        });
+        S.briefingCurrent = res.item;
+        S.briefingItems = res.items || S.briefingItems;
+        S.briefingEditing = false;
+        renderBriefingView();
+        toast('今日早报已保存 ✓');
+      } catch (e) {
+        toast(`保存失败：${e.message}`);
+      }
+    });
 
     // Morning Desk & Daily Plan events
     $('btnMorningControlsToggle')?.addEventListener('click', () => {

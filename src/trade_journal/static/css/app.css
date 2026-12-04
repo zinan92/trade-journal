@@ -1939,3 +1939,104 @@ body.readonly-mode .art-title {
   cursor: pointer; font-size: 13px; padding: 0 4px;
 }
 .st-close:hover { color: var(--ink); }
+
+/* ---------- Daily Market Write-up / Newsletter Tab ---------- */
+.briefing-layout {
+  max-width: 1440px; margin: 0 auto; padding: 18px 20px 60px;
+  display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start;
+}
+@media (max-width: 960px) {
+  .briefing-layout { grid-template-columns: 1fr; }
+}
+.briefing-sidebar {
+  position: sticky; top: 72px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  overflow: hidden; display: flex; flex-direction: column;
+}
+.bs-head {
+  padding: 11px 14px; font-weight: 700; font-size: 13.5px;
+  border-bottom: 1px solid var(--line); background: var(--surface-2);
+}
+.bs-playbook-btn {
+  margin: 10px 10px 6px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  transition: border-color .12s, background .12s;
+}
+.bs-playbook-btn:hover, .bs-playbook-btn.on {
+  border-color: var(--ink); background: var(--surface-2);
+}
+.bs-playbook-btn strong { font-size: 12.5px; }
+.bs-playbook-btn span { font-size: 11px; color: var(--muted); }
+.bs-subhead {
+  padding: 6px 12px 4px; font-size: 11px; font-weight: 700; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.03em;
+}
+.bs-list {
+  padding: 4px 8px 10px; display: flex; flex-direction: column; gap: 5px;
+  max-height: calc(100vh - 240px); overflow-y: auto;
+}
+.bs-item {
+  padding: 8px 10px; border-radius: 9px; border: 1px solid transparent;
+  background: transparent; color: var(--ink); cursor: pointer; text-align: left;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.bs-item:hover { background: var(--bg); border-color: var(--line); }
+.bs-item.on { background: var(--surface-2); border-color: var(--ink); }
+.bs-item-date { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--ink); }
+.bs-item-title {
+  font-size: 11.5px; color: var(--muted); line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.briefing-stage { min-width: 0; }
+.briefing-sheet {
+  max-width: 920px; margin: 0 auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+  padding: 22px 28px 32px; display: flex; flex-direction: column; gap: 18px;
+}
+.bf-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 12px; border-bottom: 1px solid var(--line);
+}
+.bf-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bf-badge {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+  padding: 2px 9px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink);
+}
+.bf-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.bf-reader {
+  font-size: 14.5px; line-height: 1.75; color: var(--ink);
+}
+.bf-reader h1 { font-size: 22px; margin: 0 0 12px; line-height: 1.3; letter-spacing: -0.015em; }
+.bf-reader h2 { font-size: 16.5px; margin: 22px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.bf-reader h3 { font-size: 14.5px; margin: 16px 0 8px; }
+.bf-reader blockquote {
+  margin: 10px 0; padding: 10px 14px; border-left: 3px solid #2563eb;
+  background: var(--bg); border-radius: 0 10px 10px 0; font-size: 13.5px; color: var(--ink);
+}
+.bf-reader hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+.bf-reader ul, .bf-reader ol { margin: 8px 0 12px; padding-left: 20px; }
+.bf-reader li { margin-bottom: 6px; }
+.bf-reader code {
+  font-family: var(--mono); font-size: 12.5px; padding: 1px 5px; border-radius: 5px;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.bf-reader table {
+  width: 100%; border-collapse: collapse; margin: 12px 0 16px;
+  font-size: 12.5px; overflow-x: auto; display: block;
+}
+.bf-reader th, .bf-reader td {
+  padding: 7px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top;
+}
+.bf-reader th { background: var(--surface-2); font-weight: 700; white-space: nowrap; }
+.bf-editor-wrap { display: flex; flex-direction: column; gap: 10px; }
+.bf-title-in {
+  width: 100%; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-size: 15px; font-weight: 700;
+}
+.bf-md-in {
+  width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: 13px;
+  line-height: 1.65; resize: vertical;
+}

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, db, events, market, morning, mtf, radar, signals
+from . import ai, auth, briefing, db, events, market, morning, mtf, radar, signals
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -36,6 +36,11 @@ class DailyPlanUpsertReq(BaseModel):
 
 class CoachReplyReq(BaseModel):
     message: str
+
+
+class BriefingSaveReq(BaseModel):
+    title: str = ""
+    markdown: str = ""
 
 
 class CommandReq(BaseModel):
@@ -239,8 +244,34 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/signals/radar")
     def api_signals_radar(extended: bool = False) -> dict[str, Any]:
-        """实时扫描 6 大核心资产（NDX/SPX/GOLD/SILVER/WTI/BTC）的 4H/15m 长影线回收与动量衰减信号。"""
+        """实时扫描 8 大宏观资产（SPX/DJI/NDX/GOLD/SILVER/WTI/BTC/ETH）的 4H/15m 信号矩阵。"""
         return signals.scan_core_signals(conn, extended=extended)
+
+    @app.get("/api/briefings")
+    def api_briefings_list() -> dict[str, Any]:
+        """获取每日早报存档列表 + 自动确保今日早报已生成。"""
+        today_item = briefing.get_or_create_briefing(conn, regenerate=False)
+        return {
+            "ok": True,
+            "today": db.today_str(),
+            "current": today_item,
+            "items": briefing.list_briefings(conn),
+            "playbook": briefing.PLAYBOOK_MARKDOWN,
+        }
+
+    @app.get("/api/briefings/{brief_date}")
+    def api_briefing_get(brief_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
+        allow_regen = bool(regenerate and (request is None or auth.is_admin_request(request)))
+        target = db.today_str() if brief_date == "today" else brief_date
+        item = briefing.get_or_create_briefing(conn, target, regenerate=allow_regen)
+        return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
+
+    @app.put("/api/briefings/{brief_date}")
+    def api_briefing_save(brief_date: str, req: BriefingSaveReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
+        target = db.today_str() if brief_date == "today" else brief_date
+        item = briefing.save_briefing(conn, target, req.title, req.markdown)
+        return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
 
     @app.post("/api/command")
     def api_command(req: CommandReq, request: Request) -> dict[str, Any]:

@@ -218,6 +218,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             note        TEXT NOT NULL DEFAULT '',
             created_at  TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS daily_briefings (
+            brief_date     TEXT PRIMARY KEY,
+            title          TEXT NOT NULL,
+            summary        TEXT NOT NULL DEFAULT '',
+            markdown       TEXT NOT NULL,
+            edited_by_user INTEGER NOT NULL DEFAULT 0,
+            updated_at     TEXT NOT NULL
+        );
         """
     )
     # 兼容老库无损迁移新增列
