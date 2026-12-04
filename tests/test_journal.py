@@ -147,6 +147,12 @@ def test_morning_desk_thermometer_and_daily_plan_signoff(tmp_path: Path, monkeyp
     assert market.normalize_symbol("ANT")[0] == "ANT"
     assert market.normalize_symbol("DRAM")[0] == "DRAM"
     assert market.normalize_symbol("EUV")[0] == "EUV"
+    assert market.normalize_symbol("BUG")[0] == "BUG"
+    assert market.normalize_symbol("PANW")[0] == "PANW"
+    assert market.normalize_symbol("NET")[0] == "NET"
+    assert market.normalize_symbol("SPCX")[0] == "SPCX"
+    assert market.normalize_symbol("FIG")[0] == "FIG"
+    assert market.normalize_symbol("LLY")[0] == "LLY"
 
     # 构造 40 个交易日：前 39 天窄幅 ±0.5%，最后一天全部暴跌 -5.5%（验证 1 年罕见度 = 1 天）
     pool = ["NVDA", "AMD", "MU", "COHR", "AAPL", "TSLA"]
@@ -182,7 +188,8 @@ def test_morning_desk_thermometer_and_daily_plan_signoff(tmp_path: Path, monkeyp
 
     charts = morning.build_morning_charts(conn, interval="1wk", force=False, allow_network=False)
     assert charts["interval"] == "1wk"
-    assert len(charts["sections"]) == 5
+    assert len(charts["sections"]) == len(morning.MORNING_SECTIONS)
+    assert len(charts["sections"]) == 11
 
     # 校验每日 30 秒计划签字 + 睡前闭环写入复盘日记
     client = TestClient(app_mod.create_app(db_file))

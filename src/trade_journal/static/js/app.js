@@ -1168,8 +1168,8 @@
 
     const groupPills = (t.groupStats || []).map((g) => {
       const cls = g.medianPct >= 0 ? 'sc-up' : 'sc-dn';
-      const shortName = g.id === 'ai_compute' ? 'AI芯片/设备' : (g.id === 'memory_optical' ? '存储/光通信' : '巨头/防御');
-      return `<span class="tc-gpill"><span>${shortName}</span><strong class="${cls}">${fmtSign(g.medianPct)}</strong></span>`;
+      const shortName = g.shortTitle || g.title || g.id;
+      return `<a class="tc-gpill" href="#msec-${esc(g.id)}" style="text-decoration:none;color:inherit"><span>${esc(shortName)}</span><strong class="${cls}">${fmtSign(g.medianPct)}</strong></a>`;
     }).join('');
 
     const moversHtml = [
@@ -1405,7 +1405,11 @@
 
     const cardLookup = {};
     const chartRegistry = {};
-    wrap.innerHTML = sections.map((sec) => {
+    const jumpsEl = $('morningJumps');
+    if (jumpsEl && sections.length) {
+      jumpsEl.innerHTML = sections.map((sec) => `<a href="#msec-${esc(sec.id)}">${esc(sec.shortTitle || `${sec.step} ${sec.title}`)}</a>`).join('');
+    }
+    wrap.innerHTML = sections.map((sec, secIdx) => {
       const g = gMap[sec.id];
       const statBadge = g
         ? `<span class="msec-stat ${g.medianPct >= 0 ? 'sc-up' : 'sc-dn'}">分组中位数 ${g.medianPct >= 0 ? '+' : ''}${g.medianPct}% · ${g.upCount}涨/${g.downCount}跌</span>`
@@ -1486,10 +1490,10 @@
               <span class="snb-title">✎ Step 2 结论 · 板块轮动与强弱</span>
               <span class="muted plan-save-hint">${p.step2_note ? '已保存' : '输入自动保存'}</span>
             </div>
-            <textarea id="planStep2" class="step-note-in" rows="2" placeholder="对比 SMH / QQQ / XLV / EWY / SCHD：是全盘普涨普跌，还是资金切去了防御或半导体领跌？">${esc(p.step2_note || '')}</textarea>
+            <textarea id="planStep2" class="step-note-in" rows="2" placeholder="对比 SMH / QQQ / BUG / IGV / XBI / UFO / URA / SCHD：网安 vs SaaS 谁强？资金切去防御还是创新药/算力？">${esc(p.step2_note || '')}</textarea>
           </div>
         `;
-      } else if (sec.id === 'mega_other') {
+      } else if (secIdx === sections.length - 1) {
         stepNoteHtml = `
           <div class="step-note-box final-decision">
             <div class="snb-head">

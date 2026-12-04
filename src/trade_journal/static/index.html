@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=26">
+  <link rel="stylesheet" href="/css/app.css?v=27">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -48,12 +48,18 @@
     <div class="morning-bar">
       <div class="mb-left">
         <button id="morningFreshness" class="fresh-pill" title="点击立即强制刷新全盘最新行情">🕒 Last updated: 正在加载…</button>
-        <div class="mb-anchors">
+        <div class="mb-anchors" id="morningJumps">
           <a href="#msec-indices">Step 1 大盘宏观</a>
-          <a href="#msec-etfs">Step 2 板块 ETF</a>
-          <a href="#msec-ai_compute">3A AI 芯片/设备</a>
+          <a href="#msec-etfs">Step 2 板块ETF</a>
+          <a href="#msec-ai_compute">3A AI芯片/设备</a>
           <a href="#msec-memory_optical">3B 存储/光通信</a>
-          <a href="#msec-mega_other">3C 巨头/防御</a>
+          <a href="#msec-ai_power_cooling">3C 能源/液冷</a>
+          <a href="#msec-cyber_edge">3D 网安/边缘</a>
+          <a href="#msec-saas_contrast">3E SaaS对照</a>
+          <a href="#msec-space_rockets">3F 商业航天</a>
+          <a href="#msec-ai_pharma">3G AI创新药</a>
+          <a href="#msec-mega_risk">3H 巨头/情绪</a>
+          <a href="#msec-defensive_div">3I 红利防御</a>
         </div>
       </div>
       <div class="mb-right">
@@ -485,6 +491,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=26"></script>
+  <script src="/js/app.js?v=27"></script>
 </body>
 </html>
