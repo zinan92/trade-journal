@@ -631,9 +631,18 @@ def build_mtf_analysis(
     a_15m["pattern"] = detect_classic_pattern(bars_15m)
     a_5m["pattern"] = detect_classic_pattern(bars_5m)
 
-    # 长影线回收 + 抛物线减速 / MACD 背离分析
-    wicks_4h = signals.detect_wick_rejections(bars_4h, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=12)
-    fade_4h = signals.detect_momentum_fade(bars_4h, window_bars=signals.VISIBLE_RANGE_BARS)
+    # 长影线回收 + 抛物线减速 / MACD 背离分析（仅对已收盘 K 线触发确认信号）
+    wicks_4h = signals.detect_wick_rejections(
+        bars_4h,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        recent_scan=12,
+        bar_seconds=signals.INTERVAL_SECONDS["4h"],
+    )
+    fade_4h = signals.detect_momentum_fade(
+        bars_4h,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        bar_seconds=signals.INTERVAL_SECONDS["4h"],
+    )
     bias_4h_wick = wicks_4h[-1]["bias"] if wicks_4h else (fade_4h["bias"] if fade_4h else None)
     wicks_15m = signals.detect_wick_rejections(
         bars_15m,
@@ -642,8 +651,13 @@ def build_mtf_analysis(
         min_pos_for_short=70.0,
         max_pos_for_long=30.0,
         bias_filter=bias_4h_wick,
+        bar_seconds=signals.INTERVAL_SECONDS["15m"],
     )
-    fade_15m = signals.detect_momentum_fade(bars_15m, window_bars=signals.VISIBLE_RANGE_BARS)
+    fade_15m = signals.detect_momentum_fade(
+        bars_15m,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        bar_seconds=signals.INTERVAL_SECONDS["15m"],
+    )
 
     a_4h["wicks"] = wicks_4h[-3:]
     a_4h["fade"] = fade_4h

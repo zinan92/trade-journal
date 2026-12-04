@@ -786,6 +786,15 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     bars_broken = bars + [{"time": 1700000000 + 32 * 14400, "open": 3680.0, "high": 3790.0, "low": 3678.0, "close": 3780.0, "volume": 1500}]
     assert signals.detect_wick_rejections(bars_broken, window_bars=40, recent_scan=4) == []
 
+    # 尚未收盘的实时 4H K 线绝不触发确认长影线信号；收盘后才确认触发
+    last_bar_ts = bars[-1]["time"]
+    assert signals.detect_wick_rejections(
+        bars, window_bars=40, recent_scan=1, bar_seconds=14400, now_ts=last_bar_ts + 7200
+    ) == []
+    assert len(signals.detect_wick_rejections(
+        bars, window_bars=40, recent_scan=1, bar_seconds=14400, now_ts=last_bar_ts + 14400
+    )) == 1
+
     # 2. 测试 /api/signals/radar 端点
     monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
     monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")

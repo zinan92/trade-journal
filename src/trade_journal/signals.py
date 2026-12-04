@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,6 +20,15 @@ from . import market
 CORE_SIGNAL_SYMBOLS = ("SPX", "DJI", "NDX", "GOLD", "SILVER", "WTI", "BTC", "ETH")
 VISIBLE_RANGE_BARS = 68  # 与主屏 4H/15m 默认可视 K 线数完全对齐（所见即所算）
 CN_TZ = ZoneInfo("Asia/Shanghai")
+INTERVAL_SECONDS: dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+    "1wk": 604800,
+}
 
 
 def _ema_series(values: list[float], period: int) -> list[float]:
@@ -115,10 +125,14 @@ def detect_wick_rejections(
     min_pos_for_short: float = 68.0,
     max_pos_for_long: float = 32.0,
     bias_filter: str | None = None,
+    bar_seconds: int = 0,
+    now_ts: int | None = None,
 ) -> list[dict[str, Any]]:
     """识别区间边缘或双顶/双底位置的有效「非对称长影线回收」。
 
-    严格过滤对称十字星（要求主影线 >= 1.8x 对侧影线，且 >= 1.4x 实体、>= 42% 整根波幅）。
+    严格过滤对称十字星（要求主影线 >= 1.8x 对侧影线，且 >= 1.4x 实体、>= 42% 整根波幅）；
+    若指定 bar_seconds > 0，则严格只对**已收盘 K 线**（bar_ts + bar_seconds <= now）触发新信号，
+    未收盘的实时 K 线不触发确认信号，但仍用于实时检测既有信号是否已被突破失效。
     """
     if len(bars) < 16:
         return []
@@ -127,6 +141,7 @@ def detect_wick_rejections(
     lo, hi = float(rng["low"]), float(rng["high"])
     span = max(hi - lo, 1e-9)
     atr = _calc_atr(win, 14)
+    cur_now = int(time.time()) if now_ts is None else int(now_ts)
 
     # 先找窗口内前段的主要摆动高点与低点（含局部次高/次低，支持低位小箱体内的双顶/双底识别）
     prior = win[:-recent_scan] if len(win) > recent_scan + 4 else win[:-2]
@@ -146,6 +161,9 @@ def detect_wick_rejections(
     scan_start = max(1, len(win) - recent_scan)
     for idx in range(scan_start, len(win)):
         b = win[idx]
+        if bar_seconds > 0 and int(b["time"]) + bar_seconds > cur_now:
+            # 正在走、尚未收盘的 K 线绝不触发确认长影线信号
+            continue
         o, h, l, c = float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"])
         total = h - l
         if total < max(atr * 0.75, c * 0.0022):
@@ -252,6 +270,8 @@ def detect_momentum_fade(
     *,
     window_bars: int = VISIBLE_RANGE_BARS,
     min_slope_1: float = 0.10,
+    bar_seconds: int = 0,
+    now_ts: int | None = None,
 ) -> dict[str, Any] | None:
     """检测「抛物线斜率减速（球体运动衰减）」与「MACD 顶/底背离」（多空双向）。无清晰信号则返回 None。"""
     if len(bars) < 40:
@@ -259,7 +279,13 @@ def detect_momentum_fade(
     win = bars[-window_bars:] if len(bars) > window_bars else bars
     rng = compute_visible_range(win, window_bars=len(win))
     pos = float(rng["posPct"] or 50.0)
-    pivots = _local_extrema(win, left=3, right=2)
+    cur_now = int(time.time()) if now_ts is None else int(now_ts)
+    closed_win = (
+        [b for b in win if int(b["time"]) + bar_seconds <= cur_now]
+        if bar_seconds > 0
+        else win
+    )
+    pivots = _local_extrema(closed_win, left=3, right=2)
     last_close = float(win[-1]["close"])
 
     def _pivot_still_valid(pivot_idx: int, pivot_price: float, bias: str) -> bool:
@@ -387,9 +413,24 @@ def analyze_symbol_signals(
     r4h = compute_visible_range(bars_4h, window_bars=VISIBLE_RANGE_BARS)
     r15m = compute_visible_range(bars_15m, window_bars=VISIBLE_RANGE_BARS)
 
-    wicks_4h = detect_wick_rejections(bars_4h, window_bars=VISIBLE_RANGE_BARS, recent_scan=12)
-    fade_4h = detect_momentum_fade(bars_4h, window_bars=VISIBLE_RANGE_BARS, min_slope_1=0.10)
-    fade_15m = detect_momentum_fade(bars_15m, window_bars=VISIBLE_RANGE_BARS, min_slope_1=0.035)
+    wicks_4h = detect_wick_rejections(
+        bars_4h,
+        window_bars=VISIBLE_RANGE_BARS,
+        recent_scan=12,
+        bar_seconds=INTERVAL_SECONDS["4h"],
+    )
+    fade_4h = detect_momentum_fade(
+        bars_4h,
+        window_bars=VISIBLE_RANGE_BARS,
+        min_slope_1=0.10,
+        bar_seconds=INTERVAL_SECONDS["4h"],
+    )
+    fade_15m = detect_momentum_fade(
+        bars_15m,
+        window_bars=VISIBLE_RANGE_BARS,
+        min_slope_1=0.035,
+        bar_seconds=INTERVAL_SECONDS["15m"],
+    )
 
     # 由 4H 最新有效长影线或减速背离定调方向
     active_4h_wick = wicks_4h[-1] if wicks_4h else None
@@ -403,6 +444,7 @@ def analyze_symbol_signals(
         min_pos_for_short=72.0,
         max_pos_for_long=28.0,
         bias_filter=bias_4h,
+        bar_seconds=INTERVAL_SECONDS["15m"],
     )
     active_15m_wick = wicks_15m[-1] if wicks_15m else None
 

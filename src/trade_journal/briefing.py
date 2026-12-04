@@ -414,8 +414,18 @@ def build_briefing_charts_bundle(conn: sqlite3.Connection, specs: list[str], ext
         fade = None
         plan = None
         if iv == "4h" and bars:
-            wicks = signals.detect_wick_rejections(bars, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=12)[-3:]
-            fade = signals.detect_momentum_fade(bars, window_bars=signals.VISIBLE_RANGE_BARS, min_slope_1=0.10)
+            wicks = signals.detect_wick_rejections(
+                bars,
+                window_bars=signals.VISIBLE_RANGE_BARS,
+                recent_scan=12,
+                bar_seconds=signals.INTERVAL_SECONDS["4h"],
+            )[-3:]
+            fade = signals.detect_momentum_fade(
+                bars,
+                window_bars=signals.VISIBLE_RANGE_BARS,
+                min_slope_1=0.10,
+                bar_seconds=signals.INTERVAL_SECONDS["4h"],
+            )
         elif iv == "15m" and bars:
             # 沿用 4H 方向过滤 15m 标注，保持与主屏/矩阵 100% 一致
             sig_info = signals.analyze_symbol_signals(conn, sym, extended=extended)

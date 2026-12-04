@@ -697,8 +697,17 @@ def build_morning_charts(
             if sig_info:
                 sig_badges = sig_info.get("badges") or []
             elif iv == "4h":
-                w_list = signals.detect_wick_rejections(bars, window_bars=signals.VISIBLE_RANGE_BARS, recent_scan=6)
-                fade = signals.detect_momentum_fade(bars, window_bars=signals.VISIBLE_RANGE_BARS)
+                w_list = signals.detect_wick_rejections(
+                    bars,
+                    window_bars=signals.VISIBLE_RANGE_BARS,
+                    recent_scan=6,
+                    bar_seconds=signals.INTERVAL_SECONDS["4h"],
+                )
+                fade = signals.detect_momentum_fade(
+                    bars,
+                    window_bars=signals.VISIBLE_RANGE_BARS,
+                    bar_seconds=signals.INTERVAL_SECONDS["4h"],
+                )
                 sig_badges = []
                 if w_list:
                     lw = w_list[-1]
