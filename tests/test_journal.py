@@ -802,6 +802,13 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     conn = db.connect(tmp_path / "journal.db")
     db.init_db(conn)
     market.save_candles(conn, "GOLD", "4h", bars, yahoo_sym="GC=F", exchange="CMX")
+    # 同步写入已收盘的 5m 同向长上影线，验证 5m 入场点扫描与 4H 同向共振
+    bars_5m = []
+    for i in range(30):
+        px = 3600 + (i % 10) * 10.0
+        bars_5m.append({"time": 1700000000 + i * 300, "open": px - 2, "high": px + 4, "low": px - 4, "close": px + 1, "volume": 500})
+    bars_5m.append({"time": 1700000000 + 30 * 300, "open": 3682.0, "high": 3712.0, "low": 3678.0, "close": 3680.0, "volume": 600})
+    market.save_candles(conn, "GOLD", "5m", bars_5m, yahoo_sym="GC=F", exchange="CMX")
     conn.close()
 
     client = TestClient(app)
@@ -810,6 +817,9 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     body = r.json()
     assert body["ok"] is True
     assert any(a["symbol"] == "GOLD" and a["level"] == "4h" and a["bias"] == "short" for a in body["alerts"])
+    assert any(a["symbol"] == "GOLD" and a["level"] == "5m" and a["bias"] == "short" and a["priority"] == "sniper" for a in body["alerts"])
+    gold_row = next(row for row in body["matrix"] if row["symbol"] == "GOLD")
+    assert any(item.get("tf") == "5M" and item.get("aligned") is True for item in gold_row["col15m"])
 
 
 

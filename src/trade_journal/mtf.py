@@ -656,7 +656,23 @@ def build_mtf_analysis(
     fade_15m = signals.detect_momentum_fade(
         bars_15m,
         window_bars=signals.VISIBLE_RANGE_BARS,
+        min_slope_1=0.035,
         bar_seconds=signals.INTERVAL_SECONDS["15m"],
+    )
+    wicks_5m = signals.detect_wick_rejections(
+        bars_5m,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        recent_scan=8,
+        min_pos_for_short=70.0,
+        max_pos_for_long=30.0,
+        bias_filter=bias_4h_wick,
+        bar_seconds=signals.INTERVAL_SECONDS["5m"],
+    )
+    fade_5m = signals.detect_momentum_fade(
+        bars_5m,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        min_slope_1=0.025,
+        bar_seconds=signals.INTERVAL_SECONDS["5m"],
     )
 
     a_4h["wicks"] = wicks_4h[-3:]
@@ -664,6 +680,8 @@ def build_mtf_analysis(
     a_4h["wickBias"] = bias_4h_wick
     a_15m["wicks"] = wicks_15m[-3:]
     a_15m["fade"] = fade_15m
+    a_5m["wicks"] = wicks_5m[-3:]
+    a_5m["fade"] = fade_5m
 
     # 若 4H 有明确的长影线定调且用户未手动指定多空，优先按 4H 长影线方向定调
     effective_side = side
@@ -698,7 +716,7 @@ def build_mtf_analysis(
         bars = raw_frames[iv].get("candles") or []
         lim = MTF_BAR_LIMITS[iv]
         clipped = bars[-lim:] if len(bars) > lim else bars
-        macd_series = signals.compute_macd(bars)[-len(clipped):] if iv in ("4h", "15m") else []
+        macd_series = signals.compute_macd(bars)[-len(clipped):] if iv in ("4h", "15m", "5m") else []
         frames_out[iv] = {
             "interval": iv,
             "title": title,

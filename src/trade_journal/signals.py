@@ -408,10 +408,16 @@ def analyze_symbol_signals(
         bars_15m = d_15m.get("candles") or []
     except market.MarketError:
         bars_15m = []
+    try:
+        d_5m = market.get_candles(conn, sym, "5m", force=False, allow_network=False, extended=extended)
+        bars_5m = d_5m.get("candles") or []
+    except market.MarketError:
+        bars_5m = []
 
     wk_bg = compute_visible_range(bars_1w, window_bars=78)
     r4h = compute_visible_range(bars_4h, window_bars=VISIBLE_RANGE_BARS)
     r15m = compute_visible_range(bars_15m, window_bars=VISIBLE_RANGE_BARS)
+    r5m = compute_visible_range(bars_5m, window_bars=VISIBLE_RANGE_BARS)
 
     wicks_4h = detect_wick_rejections(
         bars_4h,
@@ -431,12 +437,18 @@ def analyze_symbol_signals(
         min_slope_1=0.035,
         bar_seconds=INTERVAL_SECONDS["15m"],
     )
+    fade_5m = detect_momentum_fade(
+        bars_5m,
+        window_bars=VISIBLE_RANGE_BARS,
+        min_slope_1=0.025,
+        bar_seconds=INTERVAL_SECONDS["5m"],
+    )
 
     # 由 4H 最新有效长影线或减速背离定调方向
     active_4h_wick = wicks_4h[-1] if wicks_4h else None
     bias_4h = active_4h_wick["bias"] if active_4h_wick else (fade_4h["bias"] if fade_4h else None)
 
-    # 15m 扳机：如果有 4H 方向则严格只扫描同向 15m 长影线；否则扫描 15m 极值双顶/双底长影线
+    # 15m & 5m 入场扳机：完全一致的检测逻辑；有 4H 方向则严格只扫描同向信号，否则扫描极值双顶/双底
     wicks_15m = detect_wick_rejections(
         bars_15m,
         window_bars=VISIBLE_RANGE_BARS,
@@ -447,6 +459,17 @@ def analyze_symbol_signals(
         bar_seconds=INTERVAL_SECONDS["15m"],
     )
     active_15m_wick = wicks_15m[-1] if wicks_15m else None
+
+    wicks_5m = detect_wick_rejections(
+        bars_5m,
+        window_bars=VISIBLE_RANGE_BARS,
+        recent_scan=6,
+        min_pos_for_short=72.0,
+        max_pos_for_long=28.0,
+        bias_filter=bias_4h,
+        bar_seconds=INTERVAL_SECONDS["5m"],
+    )
+    active_5m_wick = wicks_5m[-1] if wicks_5m else None
 
     alerts: list[dict[str, Any]] = []
     if active_4h_wick:
@@ -490,6 +513,27 @@ def analyze_symbol_signals(
             "badge": f"🎯 15m{'空' if active_15m_wick['bias']=='short' else '多'}扳机" if aligned else f"15m长{'上' if active_15m_wick['bias']=='short' else '下'}影",
         })
 
+    if active_5m_wick:
+        aligned = bias_4h == active_5m_wick["bias"]
+        dir_txt = "精准做空点位" if active_5m_wick["bias"] == "short" else "精准做多点位"
+        alerts.append({
+            "id": f"{sym}:5m:{active_5m_wick['kind']}:{active_5m_wick['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "5m",
+            "priority": "sniper" if aligned else "medium",
+            "bias": active_5m_wick["bias"],
+            "time": active_5m_wick["time"],
+            "timeCn": active_5m_wick["timeCn"],
+            "title": f"{'🎯 ' if aligned else '🔔 '}{sym} · 5m {active_5m_wick['label']}（{dir_txt}）",
+            "body": (
+                f"{'与 4H 定调同向共振！' if aligned else ''}5m 于 {active_5m_wick['timeCn']} "
+                f"在 {active_5m_wick['high'] if active_5m_wick['bias']=='short' else active_5m_wick['low']} 打出长影线回收，"
+                f"现价 {active_5m_wick['close']}，止损可紧贴针尖设置。"
+            ),
+            "badge": f"🎯 5m{'空' if active_5m_wick['bias']=='short' else '多'}扳机" if aligned else f"5m长{'上' if active_5m_wick['bias']=='short' else '下'}影",
+        })
+
     if fade_4h:
         dt_cn = datetime.fromtimestamp(int(fade_4h["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
         alerts.append({
@@ -523,16 +567,35 @@ def analyze_symbol_signals(
             "badge": f"15m {fade_15m['label']}",
         })
 
+    if fade_5m and (bias_4h is None or fade_5m["bias"] == bias_4h):
+        dt_cn = datetime.fromtimestamp(int(fade_5m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        aligned_fade = bias_4h == fade_5m["bias"]
+        alerts.append({
+            "id": f"{sym}:5m:{fade_5m['type']}:{fade_5m['time']}",
+            "symbol": sym,
+            "label": label,
+            "level": "5m",
+            "priority": "high" if aligned_fade else "medium",
+            "bias": fade_5m["bias"],
+            "time": int(fade_5m["time"]),
+            "timeCn": dt_cn,
+            "title": f"{'🎯 ' if aligned_fade else ''}{sym} · 5m {fade_5m['label']}",
+            "body": f"{'与 4H 定调同向！' if aligned_fade else ''}{fade_5m['detail']}",
+            "badge": f"5m {fade_5m['label']}",
+        })
+
     # 卡片精简角标（最多显示 1-2 个，平时无信号为 []）
     badges: list[dict[str, str]] = []
     if active_15m_wick and bias_4h == active_15m_wick["bias"]:
         badges.append({"text": f"🎯 15m{'空' if bias_4h=='short' else '多'}扳机", "tone": "bear" if bias_4h == "short" else "bull"})
+    elif active_5m_wick and bias_4h == active_5m_wick["bias"]:
+        badges.append({"text": f"🎯 5m{'空' if bias_4h=='short' else '多'}扳机", "tone": "bear" if bias_4h == "short" else "bull"})
     if active_4h_wick:
         badges.append({"text": f"{'↘' if active_4h_wick['bias']=='short' else '⤴'} 4H长{'上' if active_4h_wick['bias']=='short' else '下'}影", "tone": "bear" if active_4h_wick["bias"] == "short" else "bull"})
     if fade_4h:
         badges.append({"text": fade_4h["label"], "tone": "bear" if fade_4h["bias"] == "short" else "bull"})
 
-    # 构造 2 列矩阵（4H 定方向 | 15M 入场点）的结构化摘要，空列留给前端显示 placeholder
+    # 构造 2 列矩阵（4H 定方向 | 15M/5M 入场点）的结构化摘要，空列留给前端显示 placeholder
     col4h: list[dict[str, Any]] = []
     if active_4h_wick:
         col4h.append({
@@ -557,27 +620,58 @@ def analyze_symbol_signals(
         aligned = bias_4h == active_15m_wick["bias"]
         col15m.append({
             "id": f"{sym}:15m:{active_15m_wick['kind']}:{active_15m_wick['time']}",
+            "tf": "15M",
+            "time": int(active_15m_wick["time"]),
             "bias": active_15m_wick["bias"],
             "aligned": aligned,
             "badge": f"{'🎯 ' if aligned else '🔔 '}{active_15m_wick['label']}",
             "timeCn": active_15m_wick["timeCn"],
-            "detail": f"针尖 {active_15m_wick['high'] if active_15m_wick['bias']=='short' else active_15m_wick['low']} → {active_15m_wick['close']}",
+            "detail": f"15M 针尖 {active_15m_wick['high'] if active_15m_wick['bias']=='short' else active_15m_wick['low']} → {active_15m_wick['close']}",
         })
     if fade_15m and (bias_4h is None or fade_15m["bias"] == bias_4h):
         dt_cn = datetime.fromtimestamp(int(fade_15m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
         aligned_fade = bias_4h == fade_15m["bias"]
         col15m.append({
             "id": f"{sym}:15m:{fade_15m['type']}:{fade_15m['time']}",
+            "tf": "15M",
+            "time": int(fade_15m["time"]),
             "bias": fade_15m["bias"],
             "aligned": aligned_fade,
             "badge": f"{'🎯 ' if aligned_fade else ''}{fade_15m['label']}",
             "timeCn": dt_cn,
-            "detail": fade_15m["detail"],
+            "detail": f"15M {fade_15m['detail']}",
         })
+    if active_5m_wick:
+        aligned = bias_4h == active_5m_wick["bias"]
+        col15m.append({
+            "id": f"{sym}:5m:{active_5m_wick['kind']}:{active_5m_wick['time']}",
+            "tf": "5M",
+            "time": int(active_5m_wick["time"]),
+            "bias": active_5m_wick["bias"],
+            "aligned": aligned,
+            "badge": f"{'🎯 ' if aligned else '🔔 '}{active_5m_wick['label']}",
+            "timeCn": active_5m_wick["timeCn"],
+            "detail": f"5M 针尖 {active_5m_wick['high'] if active_5m_wick['bias']=='short' else active_5m_wick['low']} → {active_5m_wick['close']}",
+        })
+    if fade_5m and (bias_4h is None or fade_5m["bias"] == bias_4h):
+        dt_cn = datetime.fromtimestamp(int(fade_5m["time"]), tz=CN_TZ).strftime("%m-%d %H:%M")
+        aligned_fade = bias_4h == fade_5m["bias"]
+        col15m.append({
+            "id": f"{sym}:5m:{fade_5m['type']}:{fade_5m['time']}",
+            "tf": "5M",
+            "time": int(fade_5m["time"]),
+            "bias": fade_5m["bias"],
+            "aligned": aligned_fade,
+            "badge": f"{'🎯 ' if aligned_fade else ''}{fade_5m['label']}",
+            "timeCn": dt_cn,
+            "detail": f"5M {fade_5m['detail']}",
+        })
+    # 入场列按最新触发时间倒序排列
+    col15m.sort(key=lambda x: (int(x.get("time") or 0), 1 if x.get("aligned") else 0), reverse=True)
 
     wait_hint = ""
     if col4h and not col15m:
-        wait_hint = "等 15m 空信号…" if bias_4h == "short" else "等 15m 多信号…"
+        wait_hint = "等 15m/5m 空信号…" if bias_4h == "short" else "等 15m/5m 多信号…"
     elif not col4h and col15m:
         wait_hint = "暂无 4H 定调"
 
@@ -587,11 +681,14 @@ def analyze_symbol_signals(
         "wkBg": wk_bg,
         "range4h": r4h,
         "range15m": r15m,
+        "range5m": r5m,
         "bias4h": bias_4h,
         "wicks4h": wicks_4h,
         "wicks15m": wicks_15m,
+        "wicks5m": wicks_5m,
         "fade4h": fade_4h,
         "fade15m": fade_15m,
+        "fade5m": fade_5m,
         "col4h": col4h,
         "col15m": col15m,
         "waitHint": wait_hint,
@@ -682,8 +779,8 @@ def scan_core_signals(
         "latest15mBarCn": latest_15m_cn,
         "latest5mBarCn": latest_5m_cn,
         "checks": [
-            "4H/15m 长上影(空)",
-            "4H/15m 长下影(多)",
+            "4H/15m/5m 长上影(空)",
+            "4H/15m/5m 长下影(多)",
             "抛物线顶(空)/弧形底(多)",
             "MACD 顶/底背离",
         ],
