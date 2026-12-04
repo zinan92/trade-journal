@@ -703,6 +703,12 @@ def build_morning_charts(
                     recent_scan=6,
                     bar_seconds=signals.INTERVAL_SECONDS["4h"],
                 )
+                e_list = signals.detect_engulfing_reversals(
+                    bars,
+                    window_bars=signals.VISIBLE_RANGE_BARS,
+                    recent_scan=6,
+                    bar_seconds=signals.INTERVAL_SECONDS["4h"],
+                )
                 fade = signals.detect_momentum_fade(
                     bars,
                     window_bars=signals.VISIBLE_RANGE_BARS,
@@ -712,6 +718,9 @@ def build_morning_charts(
                 if w_list:
                     lw = w_list[-1]
                     sig_badges.append({"text": f"{'↘' if lw['bias']=='short' else '⤴'} 4H长{'上' if lw['bias']=='short' else '下'}影", "tone": "bear" if lw["bias"] == "short" else "bull"})
+                elif e_list:
+                    le = e_list[-1]
+                    sig_badges.append({"text": f"{'↘' if le['bias']=='short' else '⤴'} 4H{'看跌' if le['bias']=='short' else '看涨'}吞没", "tone": "bear" if le["bias"] == "short" else "bull"})
                 if fade:
                     sig_badges.append({"text": fade["label"], "tone": "bear" if fade["bias"] == "short" else "bull"})
                 sig_badges = sig_badges[:2]

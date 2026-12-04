@@ -1827,11 +1827,11 @@
           badgesHtml = pat
             ? `<span class="mtf-badge pat">✦ ${esc(pat.name)}</span>`
             : `<span class="mtf-badge muted">暂无明显经典形态</span>`;
-          if ((iv === '15m' || iv === '5m') && (a.wicks || []).length) {
+          if (iv === '15m' && (a.wicks || []).length) {
             const lw = a.wicks[a.wicks.length - 1];
             badgesHtml += `<span class="mtf-badge ${lw.bias === 'short' ? 'bear' : 'bull'}">🎯 ${esc(lw.label)}</span>`;
           }
-          if ((iv === '15m' || iv === '5m') && a.fade) {
+          if (iv === '15m' && a.fade) {
             badgesHtml += `<span class="mtf-badge ${a.fade.bias === 'short' ? 'bear' : 'bull'}">${esc(a.fade.label)}</span>`;
           }
           if (plan) {
@@ -1847,7 +1847,7 @@
           if (a.fade && a.fade.detail) subParts.push(a.fade.detail);
         }
         const subText = subParts.filter(Boolean).join(' ｜ ');
-        const showMacdPane = S.mtfShowMacd && (iv === '4h' || iv === '15m' || iv === '5m');
+        const showMacdPane = S.mtfShowMacd && (iv === '4h' || iv === '15m');
         return `
           <div class="mtf-pane">
             <div class="mtf-pane-head">
@@ -2034,21 +2034,25 @@
           }
         }
 
-        // 在 4H、15M 与 5M 标出有效长影线回收 + 抛物线减速/MACD 背离拐点
-        if ((iv === '4h' || iv === '15m' || iv === '5m') && Array.isArray(a.wicks)) {
+        // 在 4H 与 15M 标出有效长影线回收、大尺寸吞没 + 抛物线减速/MACD 背离拐点
+        if ((iv === '4h' || iv === '15m') && Array.isArray(a.wicks)) {
           a.wicks.forEach((w) => {
             if (!barTimeSet.has(w.time)) return;
             const isShort = w.bias === 'short';
+            const isEngulf = String(w.kind || '').includes('engulf');
+            const lbl = isEngulf
+              ? (isShort ? `看跌吞没 ${fmtPrice(w.high)}` : `看涨吞没 ${fmtPrice(w.low)}`)
+              : (isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`);
             markers.push({
               time: w.time,
               position: isShort ? 'aboveBar' : 'belowBar',
               color: isShort ? '#ea580c' : '#0d9488',
               shape: isShort ? 'arrowDown' : 'arrowUp',
-              text: isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`,
+              text: lbl,
             });
           });
         }
-        if ((iv === '4h' || iv === '15m' || iv === '5m') && a.fade && barTimeSet.has(a.fade.time)) {
+        if ((iv === '4h' || iv === '15m') && a.fade && barTimeSet.has(a.fade.time)) {
           const isShort = a.fade.bias === 'short';
           markers.push({
             time: a.fade.time,
@@ -2069,7 +2073,7 @@
         mtfCharts.push({ chart, series, count: bars.length, visible: defaultVisible, rightPad });
 
         // 可选同步 MACD 副图（与主图 1:1 时间轴逻辑区间锁死，右侧留白与 K 线终点精确对齐）
-        if (S.mtfShowMacd && (iv === '4h' || iv === '15m' || iv === '5m')) {
+        if (S.mtfShowMacd && (iv === '4h' || iv === '15m')) {
           const mEl = $(`mtfMacd_${iv}`);
           const mData = f.macd || [];
           if (mEl && mData.length) {
@@ -2855,12 +2859,16 @@
         (item.wicks || []).forEach((w) => {
           if (!barTimes.has(w.time)) return;
           const isShort = w.bias === 'short';
+          const isEngulf = String(w.kind || '').includes('engulf');
+          const lbl = isEngulf
+            ? (isShort ? `看跌吞没 ${fmtPrice(w.high)}` : `看涨吞没 ${fmtPrice(w.low)}`)
+            : (isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`);
           markers.push({
             time: w.time,
             position: isShort ? 'aboveBar' : 'belowBar',
             color: isShort ? '#ea580c' : '#0d9488',
             shape: isShort ? 'arrowDown' : 'arrowUp',
-            text: isShort ? `长上影 ${fmtPrice(w.high)}` : `长下影 ${fmtPrice(w.low)}`,
+            text: lbl,
           });
         });
         if (item.fade && barTimes.has(item.fade.time)) {
@@ -3572,7 +3580,6 @@
     const stateTxt = stale ? `同步延迟 ${age}m` : '每 5m 自动同步';
     const ageTxt = typeof age === 'number' ? (age < 1 ? '刚刚' : `${age}m前`) : '已同步';
     const bar15 = res.latest15mBarCn ? res.latest15mBarCn.slice(6) : '--';
-    const bar5 = res.latest5mBarCn ? res.latest5mBarCn.slice(6) : '--';
     const scanTime = res.scannedAtCn ? res.scannedAtCn.slice(0, 5) : '--';
     const hitHtml = newCount > 0
       ? `<span class="sr-st-verdict hit">命中 ${newCount} 条新信号</span>`
@@ -3582,7 +3589,7 @@
         <span class="sr-st-state"><span class="sr-live-dot"></span>${esc(stateTxt)}</span>
         <span class="sr-st-time">${hitHtml}</span>
       </div>
-      <div class="sr-st-meta">${esc(ageTxt)}更新 · 5m ${esc(bar5)} · 15m ${esc(bar15)}</div>
+      <div class="sr-st-meta">${esc(ageTxt)}更新 · 15m ${esc(bar15)} · 8大宏观资产实时盯盘</div>
     `;
   }
 
@@ -3620,7 +3627,7 @@
       const has15m = row.col15m && row.col15m.length > 0;
       const hasSniper = has15m && row.col15m.some((x) => x.aligned);
       const posTxt = row.pos4h != null ? `4H ${Math.round(row.pos4h)}%` : '--';
-      const empty15 = has4h ? (row.waitHint || '等 15m/5m 信号…') : '—';
+      const empty15 = has4h ? (row.waitHint || '等 15m 信号…') : '—';
       return `
         <div class="srm-row${hasSniper ? ' has-sniper' : ''}" data-sr-sym="${esc(row.symbol)}" title="点击打开 ${esc(row.symbol)} 四联图">
           <div class="srm-sym">

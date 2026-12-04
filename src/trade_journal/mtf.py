@@ -631,8 +631,14 @@ def build_mtf_analysis(
     a_15m["pattern"] = detect_classic_pattern(bars_15m)
     a_5m["pattern"] = detect_classic_pattern(bars_5m)
 
-    # 长影线回收 + 抛物线减速 / MACD 背离分析（仅对已收盘 K 线触发确认信号）
+    # 长影线回收 + 关键位大实体吞没 + 抛物线减速 / MACD 背离（仅 4H & 15M，已收盘 K 线触发）
     wicks_4h = signals.detect_wick_rejections(
+        bars_4h,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        recent_scan=12,
+        bar_seconds=signals.INTERVAL_SECONDS["4h"],
+    )
+    engulf_4h = signals.detect_engulfing_reversals(
         bars_4h,
         window_bars=signals.VISIBLE_RANGE_BARS,
         recent_scan=12,
@@ -643,8 +649,18 @@ def build_mtf_analysis(
         window_bars=signals.VISIBLE_RANGE_BARS,
         bar_seconds=signals.INTERVAL_SECONDS["4h"],
     )
-    bias_4h_wick = wicks_4h[-1]["bias"] if wicks_4h else (fade_4h["bias"] if fade_4h else None)
+    primary_4h = sorted([*(wicks_4h[-1:] or []), *(engulf_4h[-1:] or [])], key=lambda x: int(x["time"]), reverse=True)
+    bias_4h_wick = primary_4h[0]["bias"] if primary_4h else (fade_4h["bias"] if fade_4h else None)
     wicks_15m = signals.detect_wick_rejections(
+        bars_15m,
+        window_bars=signals.VISIBLE_RANGE_BARS,
+        recent_scan=8,
+        min_pos_for_short=70.0,
+        max_pos_for_long=30.0,
+        bias_filter=bias_4h_wick,
+        bar_seconds=signals.INTERVAL_SECONDS["15m"],
+    )
+    engulf_15m = signals.detect_engulfing_reversals(
         bars_15m,
         window_bars=signals.VISIBLE_RANGE_BARS,
         recent_scan=8,
@@ -659,29 +675,12 @@ def build_mtf_analysis(
         min_slope_1=0.035,
         bar_seconds=signals.INTERVAL_SECONDS["15m"],
     )
-    wicks_5m = signals.detect_wick_rejections(
-        bars_5m,
-        window_bars=signals.VISIBLE_RANGE_BARS,
-        recent_scan=8,
-        min_pos_for_short=70.0,
-        max_pos_for_long=30.0,
-        bias_filter=bias_4h_wick,
-        bar_seconds=signals.INTERVAL_SECONDS["5m"],
-    )
-    fade_5m = signals.detect_momentum_fade(
-        bars_5m,
-        window_bars=signals.VISIBLE_RANGE_BARS,
-        min_slope_1=0.025,
-        bar_seconds=signals.INTERVAL_SECONDS["5m"],
-    )
 
-    a_4h["wicks"] = wicks_4h[-3:]
+    a_4h["wicks"] = sorted([*wicks_4h[-3:], *engulf_4h[-2:]], key=lambda x: int(x["time"]))[-4:]
     a_4h["fade"] = fade_4h
     a_4h["wickBias"] = bias_4h_wick
-    a_15m["wicks"] = wicks_15m[-3:]
+    a_15m["wicks"] = sorted([*wicks_15m[-3:], *engulf_15m[-2:]], key=lambda x: int(x["time"]))[-4:]
     a_15m["fade"] = fade_15m
-    a_5m["wicks"] = wicks_5m[-3:]
-    a_5m["fade"] = fade_5m
 
     # 若 4H 有明确的长影线定调且用户未手动指定多空，优先按 4H 长影线方向定调
     effective_side = side
@@ -716,7 +715,7 @@ def build_mtf_analysis(
         bars = raw_frames[iv].get("candles") or []
         lim = MTF_BAR_LIMITS[iv]
         clipped = bars[-lim:] if len(bars) > lim else bars
-        macd_series = signals.compute_macd(bars)[-len(clipped):] if iv in ("4h", "15m", "5m") else []
+        macd_series = signals.compute_macd(bars)[-len(clipped):] if iv in ("4h", "15m") else []
         frames_out[iv] = {
             "interval": iv,
             "title": title,

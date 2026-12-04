@@ -795,19 +795,47 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
         bars, window_bars=40, recent_scan=1, bar_seconds=14400, now_ts=last_bar_ts + 14400
     )) == 1
 
-    # 2. 测试 /api/signals/radar 端点
+    # 1.5 验证关键位大尺寸吞没（>= 0.9x ATR）：小振幅碎片吞没与中轴吞没被拒绝；箱体上沿大尺寸看跌吞没被识别；破高失效
+    small_engulf = bars[:-2] + [
+        {"time": 1700000000 + 30 * 14400, "open": 3680.0, "high": 3684.0, "low": 3679.0, "close": 3683.0, "volume": 400},
+        {"time": 1700000000 + 31 * 14400, "open": 3684.0, "high": 3685.0, "low": 3677.0, "close": 3678.0, "volume": 400},
+    ]
+    assert signals.detect_engulfing_reversals(small_engulf, window_bars=40, recent_scan=2) == []
+
+    big_engulf_bars = bars[:-2] + [
+        {"time": 1700000000 + 30 * 14400, "open": 3676.0, "high": 3706.0, "low": 3674.0, "close": 3702.0, "volume": 1200},
+        {"time": 1700000000 + 31 * 14400, "open": 3703.0, "high": 3714.0, "low": 3662.0, "close": 3666.0, "volume": 1800},
+    ]
+    eng_hits = signals.detect_engulfing_reversals(big_engulf_bars, window_bars=40, recent_scan=2)
+    assert len(eng_hits) == 1
+    assert eng_hits[0]["kind"] == "bearish_engulfing"
+    assert eng_hits[0]["bias"] == "short"
+    # 破极值高点立刻失效
+    assert signals.detect_engulfing_reversals(
+        big_engulf_bars + [{"time": 1700000000 + 32 * 14400, "open": 3670.0, "high": 3730.0, "low": 3668.0, "close": 3726.0, "volume": 1500}],
+        window_bars=40,
+        recent_scan=4,
+    ) == []
+
+    # 2. 测试 /api/signals/radar 端点（仅扫 4H + 15M，不扫 5M 噪音；15M 大尺寸吞没与 4H 同向共振）
     monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path))
     monkeypatch.setenv("TRADE_JOURNAL_CACHE_ONLY", "1")
     app = create_app(db_path=tmp_path / "journal.db")
     conn = db.connect(tmp_path / "journal.db")
     db.init_db(conn)
     market.save_candles(conn, "GOLD", "4h", bars, yahoo_sym="GC=F", exchange="CMX")
-    # 同步写入已收盘的 5m 同向长上影线，验证 5m 入场点扫描与 4H 同向共振
-    bars_5m = []
+    # 写入 15m 关键位大尺寸看跌吞没（应命中 sniper）+ 5m 长上影（不应出现在雷达中）
+    bars_15m = []
     for i in range(30):
         px = 3600 + (i % 10) * 10.0
-        bars_5m.append({"time": 1700000000 + i * 300, "open": px - 2, "high": px + 4, "low": px - 4, "close": px + 1, "volume": 500})
-    bars_5m.append({"time": 1700000000 + 30 * 300, "open": 3682.0, "high": 3712.0, "low": 3678.0, "close": 3680.0, "volume": 600})
+        bars_15m.append({"time": 1700000000 + i * 900, "open": px - 3, "high": px + 5, "low": px - 5, "close": px + 2, "volume": 500})
+    bars_15m.append({"time": 1700000000 + 30 * 900, "open": 3680.0, "high": 3704.0, "low": 3678.0, "close": 3700.0, "volume": 800})
+    bars_15m.append({"time": 1700000000 + 31 * 900, "open": 3701.0, "high": 3710.0, "low": 3668.0, "close": 3672.0, "volume": 1200})
+    market.save_candles(conn, "GOLD", "15m", bars_15m, yahoo_sym="GC=F", exchange="CMX")
+    bars_5m = [
+        {"time": 1700000000 + i * 300, "open": 3600 + (i % 10) * 10.0 - 2, "high": 3600 + (i % 10) * 10.0 + 4, "low": 3600 + (i % 10) * 10.0 - 4, "close": 3600 + (i % 10) * 10.0 + 1, "volume": 500}
+        for i in range(30)
+    ] + [{"time": 1700000000 + 30 * 300, "open": 3682.0, "high": 3712.0, "low": 3678.0, "close": 3680.0, "volume": 600}]
     market.save_candles(conn, "GOLD", "5m", bars_5m, yahoo_sym="GC=F", exchange="CMX")
     conn.close()
 
@@ -817,9 +845,10 @@ def test_wick_rejection_doji_filter_slope_fade_and_signals_api(tmp_path: Path, m
     body = r.json()
     assert body["ok"] is True
     assert any(a["symbol"] == "GOLD" and a["level"] == "4h" and a["bias"] == "short" for a in body["alerts"])
-    assert any(a["symbol"] == "GOLD" and a["level"] == "5m" and a["bias"] == "short" and a["priority"] == "sniper" for a in body["alerts"])
+    assert any(a["symbol"] == "GOLD" and a["level"] == "15m" and a["bias"] == "short" and a["priority"] == "sniper" for a in body["alerts"])
+    assert not any(a["level"] == "5m" for a in body["alerts"])
     gold_row = next(row for row in body["matrix"] if row["symbol"] == "GOLD")
-    assert any(item.get("tf") == "5M" and item.get("aligned") is True for item in gold_row["col15m"])
+    assert any("吞没" in item["badge"] and item.get("aligned") is True for item in gold_row["col15m"])
 
 
 

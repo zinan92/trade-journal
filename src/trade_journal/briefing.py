@@ -414,12 +414,19 @@ def build_briefing_charts_bundle(conn: sqlite3.Connection, specs: list[str], ext
         fade = None
         plan = None
         if iv == "4h" and bars:
-            wicks = signals.detect_wick_rejections(
+            w_list = signals.detect_wick_rejections(
                 bars,
                 window_bars=signals.VISIBLE_RANGE_BARS,
                 recent_scan=12,
                 bar_seconds=signals.INTERVAL_SECONDS["4h"],
             )[-3:]
+            e_list = signals.detect_engulfing_reversals(
+                bars,
+                window_bars=signals.VISIBLE_RANGE_BARS,
+                recent_scan=12,
+                bar_seconds=signals.INTERVAL_SECONDS["4h"],
+            )[-2:]
+            wicks = sorted([*w_list, *e_list], key=lambda x: int(x["time"]))[-4:]
             fade = signals.detect_momentum_fade(
                 bars,
                 window_bars=signals.VISIBLE_RANGE_BARS,
