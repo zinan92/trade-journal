@@ -479,21 +479,60 @@ def build_default_review_markdown(
     return title, summary, "\n".join(lines).strip()
 
 
+def _normalize_review_row(conn: sqlite3.Connection, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    target = str(item.get("review_date") or "")
+    sigs = list_review_signals(conn, target)
+    try:
+        item["reflections"] = json.loads(item.get("reflections_json") or "[]")
+    except Exception:
+        item["reflections"] = []
+    item["stats"] = compute_ledger_stats(sigs)
+    item["signals"] = sigs
+    item["manual_review"] = (item.get("manual_review") or "").strip()
+    item["actual_pnl"] = (item.get("actual_pnl") or "").strip()
+    item["actual_trades"] = item.get("actual_trades")
+    item["manual_updated_at"] = item.get("manual_updated_at") or ""
+    item["has_manual_review"] = bool(item["manual_review"] or item["actual_pnl"] or item["actual_trades"] is not None)
+    item["is_weekend"] = db.is_weekend_date(target)
+    return item
+
+
 def get_or_create_review(
     conn: sqlite3.Connection,
     review_date: str | None = None,
     *,
     regenerate: bool = False,
 ) -> dict[str, Any]:
-    target = review_date or db.today_str()
+    target = (review_date or "").strip() or db.latest_trading_date_str()
     row = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (target,)).fetchone()
     if row and not regenerate:
-        item = dict(row)
-        sigs = list_review_signals(conn, target)
-        item["reflections"] = json.loads(item.get("reflections_json") or "[]")
-        item["stats"] = compute_ledger_stats(sigs)
-        item["signals"] = sigs
-        return item
+        return _normalize_review_row(conn, row)
+
+    # 周六/周日休市不自动落库生成复盘，避免污染周度/日历档案
+    if not row and db.is_weekend_date(target) and not regenerate:
+        latest_td = db.latest_trading_date_str()
+        empty_stats = compute_ledger_stats([])
+        return {
+            "review_date": target,
+            "title": f"周末休市 · {target}",
+            "summary": "周六/周日美股休市，系统不自动生成日终复盘；请在「📊 每周迭代汇总」进行周复盘。",
+            "markdown": (
+                f"# 周末休市 · {target}\n\n"
+                f"> 周六/周日美股休市，系统仅在 **周一至周五** 自动生成 24h 系统复盘与 Hypothetical P&L 台账。请查看最近交易日（`{latest_td}`）或切换至 **「📊 每周迭代汇总」**。\n"
+            ),
+            "reflections": [],
+            "stats": empty_stats,
+            "signals": [],
+            "manual_review": "",
+            "actual_pnl": "",
+            "actual_trades": None,
+            "manual_updated_at": "",
+            "has_manual_review": False,
+            "edited_by_user": 0,
+            "updated_at": db.now_iso(),
+            "is_weekend": True,
+        }
 
     raw_rows, asset_summaries = scan_day_hypothetical_signals(conn, target)
     saved_sigs = _sync_review_signals(conn, target, raw_rows)
@@ -520,17 +559,8 @@ def get_or_create_review(
         (target, title, summary, md, refl_json, stats_json, now),
     )
     conn.commit()
-    return {
-        "review_date": target,
-        "title": title,
-        "summary": summary,
-        "markdown": md,
-        "reflections": prev_refl if prev_refl is not None else [],
-        "stats": stats,
-        "signals": saved_sigs,
-        "edited_by_user": 0,
-        "updated_at": now,
-    }
+    fresh = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (target,)).fetchone()
+    return _normalize_review_row(conn, fresh)
 
 
 def save_review(
@@ -580,17 +610,52 @@ def save_review(
         ),
     )
     conn.commit()
-    return {
-        "review_date": review_date,
-        "title": clean_title,
-        "summary": summary,
-        "markdown": clean_md,
-        "reflections": refl_list,
-        "stats": stats,
-        "signals": sigs,
-        "edited_by_user": 1,
-        "updated_at": now,
-    }
+    fresh = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (review_date,)).fetchone()
+    return _normalize_review_row(conn, fresh)
+
+
+def save_manual_review(
+    conn: sqlite3.Connection,
+    review_date: str,
+    manual_review: str = "",
+    actual_pnl: str = "",
+    actual_trades: int | None = None,
+) -> dict[str, Any]:
+    """保存交易员手动复盘笔记与当日实盘笔数/盈亏（不影响机器自动复盘与信号台账）。"""
+    target = (review_date or "").strip() or db.latest_trading_date_str()
+    row = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (target,)).fetchone()
+    if not row:
+        if db.is_weekend_date(target):
+            now0 = db.now_iso()
+            conn.execute(
+                """
+                INSERT INTO daily_reviews (review_date, title, summary, markdown, reflections_json, stats_json, edited_by_user, updated_at)
+                VALUES (?, ?, ?, ?, '[]', '{}', 0, ?)
+                """,
+                (target, f"周末复盘备注 · {target}", "手动复盘记录", f"# 周末复盘备注 · {target}\n", now0),
+            )
+            conn.commit()
+        else:
+            get_or_create_review(conn, target, regenerate=False)
+
+    clean_manual = (manual_review or "").strip()
+    clean_pnl = (actual_pnl or "").strip()[:60]
+    clean_trades = int(actual_trades) if actual_trades is not None else None
+    now = db.now_iso()
+    conn.execute(
+        """
+        UPDATE daily_reviews
+        SET manual_review=?,
+            actual_pnl=?,
+            actual_trades=?,
+            manual_updated_at=?
+        WHERE review_date=?
+        """,
+        (clean_manual, clean_pnl, clean_trades, now, target),
+    )
+    conn.commit()
+    fresh = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (target,)).fetchone()
+    return _normalize_review_row(conn, fresh)
 
 
 def update_signal_verdict(
@@ -613,12 +678,20 @@ def update_signal_verdict(
 
 def list_reviews(conn: sqlite3.Connection, limit: int = 45) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT review_date, title, summary, stats_json, edited_by_user, updated_at FROM daily_reviews ORDER BY review_date DESC LIMIT ?",
+        """
+        SELECT review_date, title, summary, stats_json, actual_pnl, actual_trades,
+               CASE WHEN TRIM(manual_review) != '' OR TRIM(actual_pnl) != '' OR actual_trades IS NOT NULL THEN 1 ELSE 0 END AS has_manual_review,
+               edited_by_user, updated_at, manual_updated_at
+        FROM daily_reviews
+        ORDER BY review_date DESC
+        LIMIT ?
+        """,
         (limit,),
     ).fetchall()
     out = []
     for r in rows:
         d = dict(r)
+        d["has_manual_review"] = bool(d.get("has_manual_review"))
         try:
             d["overall"] = (json.loads(d.get("stats_json") or "{}")).get("overall") or {}
         except Exception:

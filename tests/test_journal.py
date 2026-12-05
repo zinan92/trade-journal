@@ -934,6 +934,113 @@ def test_daily_review_hypothetical_pnl_csv_and_weekly_api(tmp_path: Path, monkey
     assert st["ignoredCount"] == 1
 
 
+def test_weekday_guard_dual_briefing_manual_review_and_calendar_pnl(tmp_path: Path, monkeypatch) -> None:
+    """验证：1) 周末不自动落库生成早报/复盘；2) 早报双版本互不覆盖；3) 复盘手动评论+实盘PnL保留；4) 日历显示计划+复盘+系统/实盘PnL。"""
+    from datetime import datetime
+    from trade_journal import db, market
+
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path / "tj_dual"))
+    monkeypatch.delenv("TRADE_JOURNAL_ADMIN_PASSWORD", raising=False)
+    db_file = tmp_path / "tj_dual" / "journal.db"
+
+    # 1. 周末回退到周五
+    assert db.is_weekend_date("2026-12-05") is True  # Saturday
+    assert db.is_weekend_date("2026-12-06") is True  # Sunday
+    assert db.is_weekend_date("2026-12-04") is False  # Friday
+    assert db.latest_trading_date_str(datetime(2026, 12, 5, 14, 0, tzinfo=db.CN)) == "2026-12-04"
+    assert db.latest_trading_date_str(datetime(2026, 12, 6, 18, 0, tzinfo=db.CN)) == "2026-12-04"
+    assert db.latest_trading_date_str(datetime(2026, 12, 7, 9, 0, tzinfo=db.CN)) == "2026-12-07"
+
+    app = app_mod.create_app(db_file)
+    client = TestClient(app)
+
+    # 2. 请求周六日期不写库，返回周末休市提示
+    sat_bf = client.get("/api/briefings/2026-12-05")
+    assert sat_bf.status_code == 200
+    assert sat_bf.json()["item"]["is_weekend"] is True
+    assert all(x["brief_date"] != "2026-12-05" for x in sat_bf.json()["items"])
+
+    sat_rv = client.get("/api/reviews/2026-12-05")
+    assert sat_rv.status_code == 200
+    assert sat_rv.json()["item"]["is_weekend"] is True
+    assert all(x["review_date"] != "2026-12-05" for x in sat_rv.json()["items"])
+
+    # 3. 周五早报双版本：先生成机器原版，再保存人工调整版，再重生成机器原版不能覆盖人工调整版
+    fri_bf = client.get("/api/briefings/2026-12-04")
+    assert fri_bf.status_code == 200
+    machine_orig = fri_bf.json()["item"]["machine_markdown"]
+    assert machine_orig
+
+    save_h = client.put(
+        "/api/briefings/2026-12-04/human",
+        json={"title": "人工调整 · 12-04 非农空仓", "markdown": "# 人工计划\n- 非农夜保持空仓，BTC/ETH 不做多"},
+    )
+    assert save_h.status_code == 200
+    h_item = save_h.json()["item"]
+    assert h_item["has_human_version"] is True
+    assert h_item["machine_markdown"] == machine_orig
+    assert "非农夜保持空仓" in h_item["human_markdown"]
+
+    regen_bf = client.get("/api/briefings/2026-12-04?regenerate=true")
+    assert regen_bf.status_code == 200
+    assert regen_bf.json()["item"]["has_human_version"] is True
+    assert "非农夜保持空仓" in regen_bf.json()["item"]["human_markdown"]
+
+    # 4. 周五复盘 + 手动复盘评论与实盘 PnL，重生成自动复盘后仍保留手动复盘
+    conn = db.connect(db_file)
+    base_ts = int(datetime(2026, 12, 4, 10, 0, tzinfo=db.CN).timestamp())
+    bars_15m = []
+    for k in range(50):
+        t = base_ts - (50 - k) * 900
+        px = 3600.0 + k * 2.0
+        bars_15m.append({"time": t, "open": px - 2, "high": px + 3, "low": px - 4, "close": px, "volume": 500})
+    bars_15m.append({"time": base_ts, "open": 3700.0, "high": 3710.0, "low": 3696.0, "close": 3706.0, "volume": 900})
+    bars_15m.append({"time": base_ts + 900, "open": 3707.0, "high": 3712.0, "low": 3682.0, "close": 3685.0, "volume": 1400})
+    for k in range(2, 10):
+        px = 3682.0 - k * 14.0
+        bars_15m.append({"time": base_ts + k * 900, "open": px + 4, "high": px + 6, "low": px - 6, "close": px - 2, "volume": 800})
+    market.save_candles(conn, "GOLD", "15m", bars_15m, yahoo_sym="GC=F", exchange="CMX")
+    conn.close()
+
+    rv_auto = client.get("/api/reviews/2026-12-04?regenerate=true")
+    assert rv_auto.status_code == 200
+
+    rv_man = client.put(
+        "/api/reviews/2026-12-04/manual",
+        json={"manual_review": "非农夜严格空仓，100% 遵守纪律，规避了假突破。", "actual_pnl": "$0 (空仓)", "actual_trades": 0},
+    )
+    assert rv_man.status_code == 200
+    assert rv_man.json()["item"]["actual_pnl"] == "$0 (空仓)"
+    assert rv_man.json()["item"]["actual_trades"] == 0
+    assert "严格空仓" in rv_man.json()["item"]["manual_review"]
+
+    # 重生成自动复盘后，手动复盘与实盘 PnL 完整保留
+    rv_regen = client.get("/api/reviews/2026-12-04?regenerate=true")
+    assert rv_regen.status_code == 200
+    assert rv_regen.json()["item"]["actual_pnl"] == "$0 (空仓)"
+    assert "严格空仓" in rv_regen.json()["item"]["manual_review"]
+
+    # 5. 验证 /api/calendar 与 /api/packages/2026-12-04 完整返回计划、复盘与双口径 PnL
+    cal = client.get("/api/calendar?month=2026-12")
+    assert cal.status_code == 200
+    d4 = cal.json()["days"]["2026-12-04"]
+    assert d4["hasBriefing"] is True
+    assert d4["hasHumanPlan"] is True
+    assert d4["hasReviewDoc"] is True
+    assert d4["hasManualReview"] is True
+    assert d4["actualPnl"] == "$0 (空仓)"
+    assert d4["actualTrades"] == 0
+    assert d4["sysNetR"] is not None and d4["sysNetR"] >= 1.5
+    assert d4["briefing"]["human_title"] == "人工调整 · 12-04 非农空仓"
+    assert "严格空仓" in d4["review"]["manual_review"]
+
+    pkg4 = client.get("/api/packages/2026-12-04")
+    assert pkg4.status_code == 200
+    assert pkg4.json()["briefing"]["has_human_version"] is True
+    assert pkg4.json()["review"]["actual_pnl"] == "$0 (空仓)"
+
+
+
 
 
 

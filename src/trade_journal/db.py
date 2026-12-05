@@ -101,6 +101,26 @@ def today_str() -> str:
     return datetime.now(CN).strftime("%Y-%m-%d")
 
 
+def is_weekend_date(date_str: str) -> bool:
+    """判断 YYYY-MM-DD 是否为周六(5)或周日(6)。"""
+    try:
+        dt = datetime.strptime((date_str or "").strip(), "%Y-%m-%d")
+        return dt.weekday() >= 5
+    except ValueError:
+        return False
+
+
+def latest_trading_date_str(ref_dt: datetime | None = None) -> str:
+    """返回最近一个工作日（周一至周五）：周末自动回退到周五，避免周六日自动生成早报/复盘。"""
+    d = (ref_dt or datetime.now(CN)).date()
+    wd = d.weekday()
+    if wd == 5:  # Saturday -> Friday
+        d = d - timedelta(days=1)
+    elif wd == 6:  # Sunday -> Friday
+        d = d - timedelta(days=2)
+    return d.strftime("%Y-%m-%d")
+
+
 def connect(path: Path | None = None) -> ThreadSafeConnection:
     db_file = path or default_db_path()
     db_file.parent.mkdir(parents=True, exist_ok=True)
@@ -220,23 +240,31 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
 
         CREATE TABLE IF NOT EXISTS daily_briefings (
-            brief_date     TEXT PRIMARY KEY,
-            title          TEXT NOT NULL,
-            summary        TEXT NOT NULL DEFAULT '',
-            markdown       TEXT NOT NULL,
-            edited_by_user INTEGER NOT NULL DEFAULT 0,
-            updated_at     TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS daily_reviews (
-            review_date      TEXT PRIMARY KEY,
+            brief_date       TEXT PRIMARY KEY,
             title            TEXT NOT NULL,
             summary          TEXT NOT NULL DEFAULT '',
             markdown         TEXT NOT NULL,
-            reflections_json TEXT NOT NULL DEFAULT '[]',
-            stats_json       TEXT NOT NULL DEFAULT '{}',
+            machine_markdown TEXT NOT NULL DEFAULT '',
+            human_title      TEXT NOT NULL DEFAULT '',
+            human_markdown   TEXT NOT NULL DEFAULT '',
+            human_updated_at TEXT NOT NULL DEFAULT '',
             edited_by_user   INTEGER NOT NULL DEFAULT 0,
             updated_at       TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_reviews (
+            review_date       TEXT PRIMARY KEY,
+            title             TEXT NOT NULL,
+            summary           TEXT NOT NULL DEFAULT '',
+            markdown          TEXT NOT NULL,
+            reflections_json  TEXT NOT NULL DEFAULT '[]',
+            stats_json        TEXT NOT NULL DEFAULT '{}',
+            manual_review     TEXT NOT NULL DEFAULT '',
+            actual_pnl        TEXT NOT NULL DEFAULT '',
+            actual_trades     INTEGER DEFAULT NULL,
+            manual_updated_at TEXT NOT NULL DEFAULT '',
+            edited_by_user    INTEGER NOT NULL DEFAULT 0,
+            updated_at        TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS review_signals (
@@ -296,6 +324,27 @@ def init_db(conn: sqlite3.Connection) -> None:
     rev_sig_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_signals)").fetchall()}
     if rev_sig_cols and "exec_status" not in rev_sig_cols:
         conn.execute("ALTER TABLE review_signals ADD COLUMN exec_status TEXT NOT NULL DEFAULT 'executed'")
+
+    bf_cols = {r[1] for r in conn.execute("PRAGMA table_info(daily_briefings)").fetchall()}
+    for col, sql_def in (
+        ("machine_markdown", "TEXT NOT NULL DEFAULT ''"),
+        ("human_title", "TEXT NOT NULL DEFAULT ''"),
+        ("human_markdown", "TEXT NOT NULL DEFAULT ''"),
+        ("human_updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if bf_cols and col not in bf_cols:
+            conn.execute(f"ALTER TABLE daily_briefings ADD COLUMN {col} {sql_def}")
+    conn.execute("UPDATE daily_briefings SET machine_markdown = markdown WHERE machine_markdown = '' AND markdown != ''")
+
+    rev_cols = {r[1] for r in conn.execute("PRAGMA table_info(daily_reviews)").fetchall()}
+    for col, sql_def in (
+        ("manual_review", "TEXT NOT NULL DEFAULT ''"),
+        ("actual_pnl", "TEXT NOT NULL DEFAULT ''"),
+        ("actual_trades", "INTEGER DEFAULT NULL"),
+        ("manual_updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if rev_cols and col not in rev_cols:
+            conn.execute(f"ALTER TABLE daily_reviews ADD COLUMN {col} {sql_def}")
     conn.commit()
 
 

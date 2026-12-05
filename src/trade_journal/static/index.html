@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Trade Journal · 盘前计划 · 盘后复盘 · 日历追踪</title>
-  <link rel="stylesheet" href="/css/app.css?v=40">
+  <title>Trade Journal · 盘前计划 · 早报复盘 · 日历追踪</title>
+  <link rel="stylesheet" href="/css/app.css?v=41">
   <script>
     (function(){try{if(localStorage.getItem('tj_theme')==='dark')document.documentElement.dataset.theme='dark';}catch(e){}})();
   </script>
@@ -21,8 +21,7 @@
         ☀ 盘前计划 <span id="planNavDot" class="plan-dot" title="今日盘前计划状态"></span>
       </button>
       <button class="nav-btn" data-view="briefing" id="navBriefingBtn">📰 早报 &amp; 复盘</button>
-      <button class="nav-btn" data-view="journal">📝 盘后复盘</button>
-      <button class="nav-btn" data-view="rules">📅 日历与统计</button>
+      <button class="nav-btn" data-view="rules" id="navRulesBtn">📅 日历与统计</button>
     </nav>
 
     <div class="cmd-wrap">
@@ -178,18 +177,24 @@
               <button class="on" data-bfmode="daily" type="button">☀ 早报</button>
               <button data-bfmode="review" type="button">🌙 复盘</button>
             </div>
+            <div class="seg" id="bfVerSeg" title="双版本保留：机器自动生成原版 vs 人工干预调整版">
+              <button class="on" data-bfver="machine" type="button">🤖 机器原版</button>
+              <button data-bfver="human" type="button">✍️ 人工调整版 <span id="bfHumanDot" class="bf-ver-dot hidden"></span></button>
+            </div>
             <span id="bfUpdatedTxt" class="muted" style="font-size:12px">正在加载…</span>
           </div>
           <div class="bf-actions">
             <button id="btnBriefingCsv" class="btn xs hidden" type="button" title="导出 Excel 兼容 CSV 台账（含 Entry/SL/TP/Exit/Hypothetical P&L）">📥 导出 Excel</button>
             <button id="btnBriefingPdf" class="btn xs" type="button" title="直接下载带全部实盘标注图的排版 PDF">📄 保存 PDF</button>
             <button id="btnBriefingCopy" class="btn xs primary" type="button" title="复制完整 Markdown">📋 复制 Markdown</button>
-            <button id="btnBriefingRegen" class="btn xs" type="button" title="按当前最新行情重新生成">↻ 重新生成</button>
-            <button id="btnBriefingEditToggle" class="btn xs" type="button" title="切换手动润色与阅读预览">✎ 编辑</button>
+            <button id="btnBriefingRegen" class="btn xs" type="button" title="按当前最新行情重新生成（不影响人工调整版 / 手动复盘）">↻ 重新生成</button>
+            <button id="btnBriefingEditToggle" class="btn xs" type="button" title="编辑人工调整版或润色正文">✎ 编辑</button>
             <button id="btnBriefingSave" class="btn xs primary hidden" type="button">💾 保存</button>
           </div>
         </div>
+        <div id="bfVersionBanner" class="bf-ver-banner hidden"></div>
         <div id="bfLedgerMount" class="bf-ledger-mount hidden"></div>
+        <div id="bfManualReviewMount" class="bf-manual-mount hidden"></div>
         <div id="bfReader" class="bf-reader"></div>
         <div id="bfEditorWrap" class="bf-editor-wrap hidden">
           <input id="bfTitleIn" class="bf-title-in" type="text" placeholder="标题…">
@@ -338,12 +343,14 @@
         </div>
       </div>
       <div class="cal-legend">
+        <span><i class="cc-dot plan" style="display:inline-block"></i> 当日早报 / 计划</span>
+        <span><i class="cc-dot win" style="display:inline-block"></i> 复盘正收益</span>
+        <span><i class="cc-dot loss" style="display:inline-block"></i> 复盘负收益</span>
         <span><i class="cc-ev-dot fomc"></i> 美联储 FOMC</span>
         <span><i class="cc-ev-dot earnings"></i> 核心财报</span>
         <span><i class="cc-ev-dot macro"></i> CPI / 非农</span>
         <span><i class="cc-ev-dot holiday"></i> 假日 / 半天盘</span>
         <span><i class="cc-ev-dot opex"></i> 四巫日</span>
-        <span><i class="cc-ev-dot custom"></i> 自定义事件</span>
       </div>
 
       <div class="cal-split">
@@ -512,7 +519,7 @@
             <span style="color:#2563eb">● 200</span>
           </span>
           <button id="btnZoomReset" class="btn xs" title="重置横纵轴缩放">重置 ↺</button>
-          <button id="btnZoomToJournal" class="btn xs primary">✎ 插入当前复盘</button>
+          <button id="btnZoomToJournal" class="btn xs primary">📝 记入手动复盘</button>
           <button id="btnZoomClose" class="btn xs">✕</button>
         </div>
       </div>
@@ -557,6 +564,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/js/app.js?v=40"></script>
+  <script src="/js/app.js?v=41"></script>
 </body>
 </html>

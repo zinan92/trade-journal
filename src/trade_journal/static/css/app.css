@@ -2351,6 +2351,100 @@ body.readonly-mode .art-title {
 .wk-refl-day ol { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; color: var(--ink); }
 .wk-refl-day li { margin-bottom: 4px; }
 
+/* ---------- Dual-Version Briefing, Manual Review & Calendar PnL ---------- */
+.bf-ver-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: #f59e0b; margin-left: 3px; vertical-align: middle;
+}
+.bf-ver-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 13px; border-radius: 10px; font-size: 12.5px; color: var(--ink);
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.bf-vb-acts { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.bs-tag.human { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.bs-tag.manual { background: rgba(139, 92, 246, 0.16); color: #6d28d9; }
+[data-theme="dark"] .bs-tag.human { background: rgba(251, 191, 36, 0.22); color: #fde68a; }
+[data-theme="dark"] .bs-tag.manual { background: rgba(167, 139, 250, 0.22); color: #ddd6fe; }
+
+.bf-manual-mount { margin-top: 2px; }
+.mr-card {
+  background: var(--bg); border: 1px solid var(--line); border-left: 3.5px solid #8b5cf6;
+  border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.mr-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mr-head strong { font-size: 13.5px; color: var(--ink); }
+.mr-inputs-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.mr-field { display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.mr-field.grow { flex: 1; min-width: 220px; }
+.mr-field span { font-size: 11px; font-weight: 700; color: var(--muted); }
+.mr-field input {
+  padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font-family: var(--mono); font-size: 12.5px;
+}
+.mr-textarea {
+  width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font-size: 13.5px; line-height: 1.6;
+  resize: vertical; font-family: inherit;
+}
+.mr-readonly-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.mr-pill {
+  font-family: var(--mono); font-size: 12px; padding: 3px 9px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink);
+}
+.mr-pill.pos { background: var(--buy-bg); border-color: var(--buy); color: var(--buy); }
+.mr-pill.neg { background: var(--sell-bg); border-color: var(--sell); color: var(--sell); }
+.mr-readonly-body {
+  font-size: 13.5px; line-height: 1.65; color: var(--ink);
+  padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+}
+
+/* Calendar cell Plan / Review / PnL badges */
+.cc-badges { display: flex; gap: 3px; flex-wrap: wrap; }
+.cc-tag {
+  font-size: 9.5px; font-weight: 700; padding: 1px 4.5px; border-radius: 4px; line-height: 1.3;
+}
+.cc-tag.plan { background: rgba(59, 130, 246, 0.14); color: #1d4ed8; }
+.cc-tag.plan-human { background: rgba(245, 158, 11, 0.18); color: #b45309; }
+.cc-tag.rev { background: rgba(16, 185, 129, 0.14); color: #047857; }
+[data-theme="dark"] .cc-tag.plan { background: rgba(96, 165, 250, 0.22); color: #bfdbfe; }
+[data-theme="dark"] .cc-tag.plan-human { background: rgba(251, 191, 36, 0.22); color: #fde68a; }
+[data-theme="dark"] .cc-tag.rev { background: rgba(52, 211, 153, 0.22); color: #a7f3d0; }
+
+.cc-pnls { display: flex; flex-direction: column; gap: 2px; }
+.cc-pnl {
+  font-family: var(--mono); font-size: 10px; font-weight: 700;
+  padding: 1px 5px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--surface-2); color: var(--ink);
+}
+.cc-pnl.pos { background: var(--buy-bg); color: var(--buy); }
+.cc-pnl.neg { background: var(--sell-bg); color: var(--sell); }
+.cc-pnl.neu { background: var(--surface-2); color: var(--muted); }
+[data-theme="dark"] .cc-pnl.pos { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+[data-theme="dark"] .cc-pnl.neg { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+[data-theme="dark"] .cc-pnl.neu { background: #1e293b; color: #cbd5e1; }
+
+/* Calendar Day Inspector PnL + Dual Briefing + Manual Review */
+.pkg-head-acts { display: inline-flex; gap: 6px; align-items: center; }
+.pkg-pnl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pkg-pnl-card {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;
+}
+.pkg-pnl-card span { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.pkg-pnl-card strong { font-family: var(--mono); font-size: 15px; font-weight: 800; color: var(--ink); }
+.pkg-pnl-card small { font-size: 10.5px; color: var(--muted); }
+.pkg-pnl-card.pos strong { color: var(--buy); }
+.pkg-pnl-card.neg strong { color: var(--sell); }
+.pkg-bf-head { display: flex; flex-direction: column; gap: 5px; }
+.pkg-bf-badges { display: flex; gap: 5px; flex-wrap: wrap; }
+.pkg-human-note, .pkg-manual-quote {
+  font-size: 12.5px; line-height: 1.55; color: var(--ink);
+  padding: 7px 9px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+}
+.pkg-manual-quote { border-left: 3px solid #8b5cf6; }
+.pkg-human-note { border-left: 3px solid #f59e0b; }
+
 @media print {
   @page { margin: 12mm; size: A4; }
   body { background: #fff !important; color: #111827 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }

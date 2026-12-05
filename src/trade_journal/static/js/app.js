@@ -80,7 +80,9 @@
     morningChartsCache: {},
     morningLoaded: false,
     briefingMode: 'daily', // daily | review | weekly | playbook
+    briefingVersion: 'machine', // machine | human
     briefingDate: null,
+    latestTradingDate: '',
     briefingItems: [],
     briefingCurrent: null,
     reviewItems: [],
@@ -2349,6 +2351,32 @@
     }
   }
 
+  function pnlToneClass(txt, numVal = null) {
+    if (numVal !== null && numVal !== undefined && !Number.isNaN(Number(numVal))) {
+      if (Number(numVal) > 0) return 'pos';
+      if (Number(numVal) < 0) return 'neg';
+      return 'neu';
+    }
+    const s = String(txt || '').trim();
+    if (!s) return 'neu';
+    if (s.startsWith('+') || /\+\s*[\d$]/.test(s)) return 'pos';
+    if (s.startsWith('-') || /-\s*[\d$]/.test(s)) return 'neg';
+    return 'neu';
+  }
+
+  function openBriefingOrReview(dateStr, mode = 'daily', version = 'machine') {
+    S.briefingDate = dateStr || S.latestTradingDate || S.today;
+    S.briefingMode = mode;
+    S.briefingVersion = version;
+    S.briefingEditing = false;
+    switchView('briefing');
+    if (mode === 'review') {
+      loadReviewDate(S.briefingDate, false);
+    } else {
+      loadBriefingDate(S.briefingDate, false);
+    }
+  }
+
   function renderCalendarGrid() {
     const grid = $('calendarGrid');
     if (!grid || !S.calMonth) return;
@@ -2365,28 +2393,48 @@
       const isToday = dstr === S.today;
       const isSel = dstr === S.selectedCalDate;
       const dots = [];
-      if (pkg?.hasPlan) dots.push(`<span class="cc-dot plan" title="有盘前计划"></span>`);
-      if (pkg?.hasReview) dots.push(`<span class="cc-dot ${esc(pkg.primaryOutcome || 'review')}" title="有盘后复盘"></span>`);
-      const ms = pkg?.marketSnapshot || {};
-      const mktTxt = ms.medianPct !== undefined
-        ? `${Number(ms.medianPct) >= 0 ? '+' : ''}${Number(ms.medianPct).toFixed(1)}%${ms.vixPrice ? ` · V${Math.round(ms.vixPrice)}` : ''}`
-        : (pkg?.pnl || '');
+      if (pkg?.hasPlan || pkg?.hasBriefing) dots.push(`<span class="cc-dot plan" title="有当日早报 / 交易计划"></span>`);
+      if (pkg?.hasReview || pkg?.hasReviewDoc) dots.push(`<span class="cc-dot ${esc(pkg.primaryOutcome || 'review')}" title="有当日复盘"></span>`);
+
+      // 状态与 PnL 标签行：早报/人工计划 + 复盘 + 实盘/系统 PnL
+      const badges = [];
+      if (pkg?.hasHumanPlan) {
+        badges.push(`<span class="cc-tag plan-human" title="已写人工调整版交易计划">人工计划</span>`);
+      } else if (pkg?.hasBriefing || pkg?.hasPlan) {
+        badges.push(`<span class="cc-tag plan" title="有当日早报/计划">早报</span>`);
+      }
+      if (pkg?.hasReviewDoc || pkg?.hasReview) {
+        badges.push(`<span class="cc-tag rev" title="${pkg?.hasManualReview ? '含自动复盘 + 手动复盘' : '含当日系统复盘'}">${pkg?.hasManualReview ? '复盘✓' : '复盘'}</span>`);
+      }
+
+      const pnlPills = [];
+      if (pkg?.actualPnl) {
+        const tone = pnlToneClass(pkg.actualPnl);
+        pnlPills.push(`<span class="cc-pnl ${tone}" title="实盘 Actual P&L">实盘 ${esc(pkg.actualPnl)}</span>`);
+      }
+      if (pkg?.sysNetR !== null && pkg?.sysNetR !== undefined) {
+        const rNum = Number(pkg.sysNetR);
+        const rStr = `${rNum >= 0 ? '+' : ''}${rNum.toFixed(1)}R`;
+        const tone = pnlToneClass('', rNum);
+        pnlPills.push(`<span class="cc-pnl sys ${tone}" title="系统 24h Hypothetical P&L (${pkg.sysTotal || 0} 笔, 胜率 ${pkg.sysWinRate || 0}%)">系统 ${rStr}</span>`);
+      }
+
       const evs = pkg?.events || [];
       const evHtml = evs.slice(0, 2).map((ev) => {
         const shortT = ev.title.replace(/（.*?）/g, '').slice(0, 14);
         return `<div class="cc-ev-pill cat-${esc(ev.category)}" title="${esc(ev.title)}${ev.note ? ' — ' + ev.note : ''}">${esc(ev.icon || '📌')} ${esc(shortT)}</div>`;
       }).join('') + (evs.length > 2 ? `<div class="cc-ev-more">+${evs.length - 2} 项</div>` : '');
-      const snippet = pkg?.titlePreview || pkg?.decisionPreview || '';
       const hasHighEv = pkg?.highImpactEvent;
+      const hasPkg = Boolean(pkg?.hasPlan || pkg?.hasBriefing || pkg?.hasReview || pkg?.hasReviewDoc);
       cells.push(`
-        <div class="cal-cell ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''} ${pkg?.hasPlan || pkg?.hasReview ? 'has-pkg' : ''} ${hasHighEv ? 'has-catalyst' : ''}" data-cdate="${dstr}">
+        <div class="cal-cell ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''} ${hasPkg ? 'has-pkg' : ''} ${hasHighEv ? 'has-catalyst' : ''}" data-cdate="${dstr}">
           <div class="cc-top">
             <span class="cc-day">${day}</span>
             <span class="cc-dots">${dots.join('')}</span>
           </div>
+          ${badges.length ? `<div class="cc-badges">${badges.join('')}</div>` : ''}
+          ${pnlPills.length ? `<div class="cc-pnls">${pnlPills.join('')}</div>` : ''}
           ${evHtml ? `<div class="cc-evs">${evHtml}</div>` : ''}
-          ${mktTxt ? `<div class="cc-mkt">${esc(mktTxt)}</div>` : ''}
-          ${snippet ? `<div class="cc-snippet">${esc(snippet)}</div>` : ''}
         </div>
       `);
     }
@@ -2405,13 +2453,24 @@
     if (!box) return;
     const pkg = S.calDays?.[dstr];
     const plan = pkg?.plan;
+    const bf = pkg?.briefing;
+    const rv = pkg?.review;
     const entries = pkg?.entries || [];
     const evs = pkg?.events || [];
     const ms = pkg?.marketSnapshot || {};
 
+    const sysOv = rv?.overall || {};
+    const hasSysStats = Number(sysOv.total || 0) > 0;
+    const sysR = hasSysStats ? `${Number(sysOv.netR) >= 0 ? '+' : ''}${Number(sysOv.netR).toFixed(1)}R` : '--';
+    const sysPct = hasSysStats ? `${Number(sysOv.netPct) >= 0 ? '+' : ''}${Number(sysOv.netPct).toFixed(2)}%` : '';
+    const sysTone = hasSysStats ? pnlToneClass('', sysOv.netR) : 'neu';
+    const actualPnl = pkg?.actualPnl || '';
+    const actualTrades = pkg?.actualTrades;
+    const actualTone = pnlToneClass(actualPnl);
+
     const mktChips = [];
     if (ms.vixPrice !== undefined) mktChips.push(`VIX ${ms.vixPrice}`);
-    if (ms.medianPct !== undefined) mktChips.push(`35只中位数 ${Number(ms.medianPct) >= 0 ? '+' : ''}${Number(ms.medianPct).toFixed(2)}%`);
+    if (ms.medianPct !== undefined) mktChips.push(`自选中位数 ${Number(ms.medianPct) >= 0 ? '+' : ''}${Number(ms.medianPct).toFixed(2)}%`);
     if (ms.extremeDaysInYear && ms.tradingDaysInYear) mktChips.push(`1年排位 ${ms.extremeDaysInYear}/${ms.tradingDaysInYear}天`);
 
     const eventsHtml = evs.length ? evs.map((ev) => `
@@ -2430,31 +2489,104 @@
     `).join('') : `<div class="pkg-box muted">当日暂无预设关键事件，可点击下方添加自定义提醒。</div>`;
 
     const planRows = [];
+    if (bf) {
+      planRows.push(`
+        <div class="pkg-bf-head">
+          <strong>${esc(bf.has_human_version ? (bf.human_title || bf.title) : bf.title)}</strong>
+          <div class="pkg-bf-badges">
+            <span class="bs-tag bf">🤖 机器原版</span>
+            ${bf.has_human_version ? '<span class="bs-tag human">✍️ 人工调整版</span>' : ''}
+          </div>
+        </div>
+      `);
+      if (bf.summary) planRows.push(`<div class="muted" style="font-size:12px">${esc(bf.summary.slice(0, 180))}</div>`);
+      if (bf.has_human_version && bf.human_preview) {
+        planRows.push(`<div class="pkg-human-note"><b>✍️ 人工调整摘要：</b>${esc(bf.human_preview.replace(/[#>*`]/g, '').slice(0, 140))}</div>`);
+      }
+    }
     if (plan?.step1_note) planRows.push(`<div><b>Step 1 大盘：</b>${esc(plan.step1_note)}</div>`);
     if (plan?.step2_note) planRows.push(`<div><b>Step 2 板块：</b>${esc(plan.step2_note)}</div>`);
     const p3 = plan?.step3_note || plan?.plan_note;
     if (p3) planRows.push(`<div><b>Step 3 决策：</b>${esc(p3)}</div>`);
 
+    const reviewParts = [];
+    if (rv) {
+      reviewParts.push(`<div><strong>${esc(rv.title)}</strong></div>`);
+      if (rv.summary) reviewParts.push(`<div class="muted" style="font-size:12px">${esc(rv.summary.slice(0, 180))}</div>`);
+      if (rv.manual_review) {
+        reviewParts.push(`<div class="pkg-manual-quote"><b>✍️ 我的手动复盘：</b>${esc(rv.manual_review.slice(0, 260))}${rv.manual_review.length > 260 ? '…' : ''}</div>`);
+      } else {
+        reviewParts.push(`<div class="muted" style="font-size:12px">尚未填写当日手动复盘笔记，点击上方「🌙 当日复盘」即可补充。</div>`);
+      }
+    }
+
     const outcomeLabel = { win: '✅ 盈利', loss: '❌ 亏损', missed: '🟡 踏空', review: '📝 观察' };
-    const entriesHtml = entries.length ? entries.map((e) => `
-      <div class="pkg-entry-card">
-        <div class="pkg-entry-top">
-          <strong>${esc(e.title)}</strong>
-          <span class="muted">${esc(outcomeLabel[e.outcome] || e.outcome)} ${esc(e.pnl || '')}</span>
-        </div>
-        ${e.did_right_note ? `<div style="font-size:12.5px"><b>做对了：</b>${esc(e.did_right_note.slice(0, 120))}</div>` : ''}
-        ${e.should_have_note ? `<div style="font-size:12.5px"><b>Should have：</b>${esc(e.should_have_note.slice(0, 120))}</div>` : ''}
-        ${e.takeaway_note ? `<div style="font-size:12.5px;color:#15803d"><b>学到了：</b>${esc(e.takeaway_note.slice(0, 120))}</div>` : ''}
-        ${(e.bias_tags || []).length ? `<div class="pkg-tags">${e.bias_tags.map((t) => `#${esc(t)}`).join(' ')}</div>` : ''}
-        <div><button class="btn xs" data-open-eid="${e.id}">打开完整复盘文章 ›</button></div>
+    const entriesHtml = entries.length ? `
+      <div class="pkg-sec">
+        <div class="pkg-sec-label">🗂 历史自由复盘笔记（${entries.length}）</div>
+        ${entries.map((e) => `
+          <div class="pkg-entry-card">
+            <div class="pkg-entry-top">
+              <strong>${esc(e.title)}</strong>
+              <span class="muted">${esc(outcomeLabel[e.outcome] || e.outcome)} ${esc(e.pnl || '')}</span>
+            </div>
+            ${e.did_right_note ? `<div style="font-size:12.5px"><b>做对了：</b>${esc(e.did_right_note.slice(0, 120))}</div>` : ''}
+            ${e.should_have_note ? `<div style="font-size:12.5px"><b>Should have：</b>${esc(e.should_have_note.slice(0, 120))}</div>` : ''}
+            ${e.takeaway_note ? `<div style="font-size:12.5px;color:var(--buy)"><b>学到了：</b>${esc(e.takeaway_note.slice(0, 120))}</div>` : ''}
+            ${(e.bias_tags || []).length ? `<div class="pkg-tags">${e.bias_tags.map((t) => `#${esc(t)}`).join(' ')}</div>` : ''}
+          </div>
+        `).join('')}
       </div>
-    `).join('') : `<div class="pkg-box muted">当日暂无盘后复盘记录。</div>`;
+    ` : '';
 
     box.innerHTML = `
       <div class="pkg-head">
         <h3>${esc(dstr)}</h3>
-        <button class="btn xs primary" id="btnPkgWriteReview">${entries.length ? '编辑当日复盘 ›' : '+ 补写当日复盘'}</button>
+        <div class="pkg-head-acts">
+          <button class="btn xs" id="btnPkgOpenBriefing" type="button">☀ 早报</button>
+          <button class="btn xs primary" id="btnPkgOpenReview" type="button">🌙 复盘 &amp; P&amp;L</button>
+        </div>
       </div>
+
+      <div class="pkg-pnl-grid">
+        <div class="pkg-pnl-card ${actualTone}">
+          <span>实盘 Actual P&amp;L</span>
+          <strong>${actualPnl ? esc(actualPnl) : '未记录'}</strong>
+          <small>${actualTrades !== null && actualTrades !== undefined ? `实盘 ${actualTrades} 笔` : '可在当日复盘填写'}</small>
+        </div>
+        <div class="pkg-pnl-card ${sysTone}">
+          <span>系统 Hypothetical P&amp;L</span>
+          <strong>${hasSysStats ? `${sysR}` : '暂无'}</strong>
+          <small>${hasSysStats ? `${sysPct} · ${sysOv.total} 笔 · 胜率 ${sysOv.winRate}%` : '工作日 24h 自动回测'}</small>
+        </div>
+      </div>
+
+      <div class="pkg-sec">
+        <div class="pkg-sec-row">
+          <div class="pkg-sec-label">☀ 当日早报 &amp; 交易计划</div>
+          <div style="display:flex;gap:8px">
+            ${bf?.has_human_version ? '<button class="quiet-link" id="btnPkgOpenHumanPlan" type="button">看人工调整版 ›</button>' : ''}
+            <button class="quiet-link" id="btnPkgOpenBriefingLink" type="button">${bf ? '打开早报 ›' : '生成/查看早报 ›'}</button>
+          </div>
+        </div>
+        <div class="pkg-box">${planRows.length ? planRows.join('') : '<span class="muted">当日暂无早报或盘前计划记录。</span>'}</div>
+      </div>
+
+      <div class="pkg-sec">
+        <div class="pkg-sec-row">
+          <div class="pkg-sec-label">🌙 当日复盘（自动台账 + 手动复盘）</div>
+          <button class="quiet-link" id="btnPkgOpenReviewLink" type="button">${rv ? '打开复盘 & 编辑笔记 ›' : '+ 打开复盘页'}</button>
+        </div>
+        <div class="pkg-box">${reviewParts.length ? reviewParts.join('') : '<span class="muted">当日暂无日终复盘记录。</span>'}</div>
+      </div>
+
+      ${mktChips.length ? `
+        <div class="pkg-sec">
+          <div class="pkg-sec-label">当日市场快照</div>
+          <div class="pkg-box" style="font-family:var(--mono);font-size:12px">${esc(mktChips.join(' · '))}</div>
+        </div>
+      ` : ''}
+
       <div class="pkg-sec">
         <div class="pkg-sec-row">
           <div class="pkg-sec-label">📌 关键市场事件 &amp; 波动催化</div>
@@ -2485,23 +2617,14 @@
           <input id="evNoteIn" type="text" placeholder="备注：为什么重要 / 需要盯什么（可选）">
         </form>
       </div>
-      ${mktChips.length ? `
-        <div class="pkg-sec">
-          <div class="pkg-sec-label">当日市场快照</div>
-          <div class="pkg-box" style="font-family:var(--mono);font-size:12px">${esc(mktChips.join(' · '))}</div>
-        </div>
-      ` : ''}
-      <div class="pkg-sec">
-        <div class="pkg-sec-label">☀ 盘前计划（Pre-trading）</div>
-        <div class="pkg-box">${planRows.length ? planRows.join('') : '<span class="muted">当日暂无盘前 3 步记录。</span>'}</div>
-      </div>
-      <div class="pkg-sec">
-        <div class="pkg-sec-label">📝 盘后复盘（After-trading）</div>
-        ${entriesHtml}
-      </div>
+      ${entriesHtml}
     `;
 
-    $('btnPkgWriteReview')?.addEventListener('click', () => openOrCreateEntryForDate(dstr));
+    $('btnPkgOpenBriefing')?.addEventListener('click', () => openBriefingOrReview(dstr, 'daily', bf?.has_human_version ? 'human' : 'machine'));
+    $('btnPkgOpenBriefingLink')?.addEventListener('click', () => openBriefingOrReview(dstr, 'daily', 'machine'));
+    $('btnPkgOpenHumanPlan')?.addEventListener('click', () => openBriefingOrReview(dstr, 'daily', 'human'));
+    $('btnPkgOpenReview')?.addEventListener('click', () => openBriefingOrReview(dstr, 'review'));
+    $('btnPkgOpenReviewLink')?.addEventListener('click', () => openBriefingOrReview(dstr, 'review'));
     $('btnToggleAddEv')?.addEventListener('click', () => {
       const f = $('addEvForm');
       if (f) {
@@ -2551,13 +2674,6 @@
     });
     box.querySelectorAll('[data-ev-sym]').forEach((btn) => {
       btn.addEventListener('click', () => openZoomModal(btn.dataset.evSym, 'mtf'));
-    });
-    box.querySelectorAll('[data-open-eid]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        S.activeEntryId = Number(btn.dataset.openEid);
-        renderEntryList();
-        switchView('journal');
-      });
     });
   }
 
@@ -2973,6 +3089,100 @@
     $('selWeeklyKey')?.addEventListener('change', (ev) => loadWeeklyReview(ev.target.value));
   }
 
+  function renderManualReviewBox() {
+    const mount = $('bfManualReviewMount');
+    if (!mount) return;
+    if (S.briefingMode !== 'review' || !S.reviewCurrent || S.briefingEditing) {
+      mount.classList.add('hidden');
+      mount.innerHTML = '';
+      return;
+    }
+    const rev = S.reviewCurrent;
+    const manualTxt = rev.manual_review || '';
+    const actualPnl = rev.actual_pnl || '';
+    const actualTrades = rev.actual_trades !== null && rev.actual_trades !== undefined ? String(rev.actual_trades) : '';
+    const updStr = rev.manual_updated_at ? `上次保存：${rev.manual_updated_at.replace('T', ' ').slice(0, 19)}` : '尚未保存手动复盘';
+
+    if (!S.canEdit) {
+      if (!manualTxt && !actualPnl && !actualTrades) {
+        mount.innerHTML = `
+          <div class="mr-card readonly">
+            <div class="mr-head">
+              <strong>✍️ 我的手动复盘 &amp; 实盘记录</strong>
+              <span class="muted" style="font-size:11.5px">只读围观模式（管理员登录后可填写）</span>
+            </div>
+            <div class="muted" style="font-size:13px">当日暂未填写手动复盘笔记。</div>
+          </div>
+        `;
+      } else {
+        mount.innerHTML = `
+          <div class="mr-card readonly">
+            <div class="mr-head">
+              <strong>✍️ 我的手动复盘 &amp; 实盘记录</strong>
+              <span class="muted" style="font-size:11.5px">${esc(updStr)}</span>
+            </div>
+            <div class="mr-readonly-pills">
+              ${actualTrades !== '' ? `<span class="mr-pill">实盘笔数：<b>${esc(actualTrades)} 笔</b></span>` : ''}
+              ${actualPnl ? `<span class="mr-pill ${pnlToneClass(actualPnl)}">实盘 P&amp;L：<b>${esc(actualPnl)}</b></span>` : ''}
+            </div>
+            ${manualTxt ? `<div class="mr-readonly-body">${esc(manualTxt).replace(/\n/g, '<br>')}</div>` : ''}
+          </div>
+        `;
+      }
+      mount.classList.remove('hidden');
+      return;
+    }
+
+    mount.innerHTML = `
+      <div class="mr-card">
+        <div class="mr-head">
+          <div>
+            <strong>✍️ 我的手动复盘 &amp; 实盘 P&amp;L</strong>
+            <span class="muted" style="font-size:11.5px;margin-left:8px">${esc(updStr)}</span>
+          </div>
+          <button id="btnSaveManualReview" class="btn xs primary" type="button">💾 保存手动复盘</button>
+        </div>
+        <div class="mr-inputs-row">
+          <label class="mr-field">
+            <span>实盘交易笔数</span>
+            <input id="rvActualTradesIn" type="number" min="0" step="1" placeholder="0" value="${esc(actualTrades)}">
+          </label>
+          <label class="mr-field grow">
+            <span>实盘盈亏 (Actual P&amp;L，同步显示在日历中)</span>
+            <input id="rvActualPnlIn" type="text" placeholder="例如：$0 (空仓观望) / +$850 / -0.5R" value="${esc(actualPnl)}">
+          </label>
+        </div>
+        <textarea id="rvManualReviewIn" class="mr-textarea" rows="4" placeholder="写下今天的手动复盘 Comment：实际做了或没做什么、为什么覆盖/跳过某信号、盘中体感与下次纪律提醒…（与机器自动复盘互不覆盖）">${esc(manualTxt)}</textarea>
+      </div>
+    `;
+    mount.classList.remove('hidden');
+
+    $('btnSaveManualReview')?.addEventListener('click', async () => {
+      if (!S.briefingDate || !S.canEdit) return;
+      const btn = $('btnSaveManualReview');
+      const rawTrades = ($('rvActualTradesIn')?.value || '').trim();
+      const parsedTrades = rawTrades === '' ? null : Number(rawTrades);
+      const pnlVal = ($('rvActualPnlIn')?.value || '').trim();
+      const noteVal = ($('rvManualReviewIn')?.value || '').trim();
+      try {
+        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+        const res = await api('PUT', `/api/reviews/${encodeURIComponent(S.briefingDate)}/manual`, {
+          manual_review: noteVal,
+          actual_pnl: pnlVal,
+          actual_trades: Number.isFinite(parsedTrades) ? parsedTrades : null,
+        });
+        S.reviewCurrent = res.item;
+        S.reviewItems = res.items || S.reviewItems;
+        renderBriefingView();
+        toast('手动复盘与实盘 P&L 已保存（同步到日历） ✓');
+      } catch (e) {
+        toast(`保存失败：${e.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '💾 保存手动复盘'; }
+      }
+    });
+  }
+
   function renderBriefingView() {
     const mode = S.briefingMode;
     const isPb = mode === 'playbook';
@@ -2983,8 +3193,12 @@
     $('btnShowPlaybook')?.classList.toggle('on', isPb);
     $('btnShowWeekly')?.classList.toggle('on', isWk);
     $('bfModeSeg')?.classList.toggle('hidden', isPb || isWk);
+    $('bfVerSeg')?.classList.toggle('hidden', !isDaily);
     document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
       b.classList.toggle('on', b.dataset.bfmode === mode);
+    });
+    document.querySelectorAll('#bfVerSeg [data-bfver]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.bfver === S.briefingVersion);
     });
 
     // 合并早报与复盘的所有日期存档
@@ -3004,14 +3218,16 @@
         const active = (isDaily || isRev) && S.briefingDate === d;
         const ov = rv?.overall || {};
         const rTag = ov.total ? `复盘 ${ov.netR >= 0 ? '+' : ''}${Number(ov.netR).toFixed(1)}R` : (rv ? '复盘' : '');
-        const subTitle = isRev ? (rv?.title || bf?.title || d) : (bf?.title || rv?.title || d);
+        const subTitle = isRev ? (rv?.title || bf?.title || d) : (bf?.has_human_version && bf?.human_title ? bf.human_title : (bf?.title || rv?.title || d));
         return `
           <button class="bs-item${active ? ' on' : ''}" data-bf-date="${esc(d)}" type="button">
             <span class="bs-item-date">
               <span>${esc(d)}</span>
               <span class="bs-tags">
                 ${bf ? '<i class="bs-tag bf">早报</i>' : ''}
+                ${bf?.has_human_version ? '<i class="bs-tag human">人工</i>' : ''}
                 ${rTag ? `<i class="bs-tag rv">${esc(rTag)}</i>` : ''}
+                ${rv?.has_manual_review ? '<i class="bs-tag manual">手评</i>' : ''}
               </span>
             </span>
             <span class="bs-item-title">${esc(subTitle)}</span>
@@ -3028,7 +3244,15 @@
     }
 
     const cur = isRev ? S.reviewCurrent : S.briefingCurrent;
-    const md = isPb ? S.briefingPlaybook : (isWk ? '' : (cur?.markdown || ''));
+    const isHumanVer = isDaily && S.briefingVersion === 'human';
+    const hasHuman = Boolean(isDaily && cur?.has_human_version);
+    $('bfHumanDot')?.classList.toggle('hidden', !hasHuman);
+
+    const machineMd = cur?.machine_markdown || cur?.markdown || '';
+    const humanMd = cur?.human_markdown || '';
+    const activeTitle = isHumanVer ? (cur?.human_title || `人工调整计划 · ${S.briefingDate || ''}`) : (cur?.title || '');
+    const md = isPb ? S.briefingPlaybook : (isWk ? '' : (isHumanVer ? humanMd : (isDaily ? machineMd : (cur?.markdown || ''))));
+
     const dateBadge = $('bfDateBadge');
     const updTxt = $('bfUpdatedTxt');
     if (dateBadge) {
@@ -3037,18 +3261,86 @@
     if (updTxt) {
       if (isPb) updTxt.textContent = '个人交易系统与赛道逻辑基准（100% 源自你确立的规则）';
       else if (isWk) updTxt.textContent = '周度汇总验证，防止按单日行情过度拟合';
-      else if (cur) updTxt.textContent = `更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}${cur.edited_by_user ? ' · 已润色' : ' · 自动生成'}`;
-      else updTxt.textContent = '加载中…';
+      else if (isHumanVer) {
+        updTxt.textContent = hasHuman
+          ? `人工调整版 · 更新于 ${(cur.human_updated_at || '').replace('T', ' ').slice(0, 19)}`
+          : '人工调整版（尚未创建，可从机器原版一键拷贝）';
+      } else if (cur) {
+        updTxt.textContent = isDaily
+          ? `🤖 机器原版 · 更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}`
+          : `更新于 ${(cur.updated_at || '').replace('T', ' ').slice(0, 19)}${cur.edited_by_user ? ' · 已润色' : ' · 自动生成'}`;
+      } else updTxt.textContent = '加载中…';
+    }
+
+    // 双版本早报提示条（保护机器原版不被误覆盖）
+    const verBanner = $('bfVersionBanner');
+    if (verBanner) {
+      if (isDaily && cur && !S.briefingEditing) {
+        if (!isHumanVer) {
+          verBanner.innerHTML = `
+            <span>🤖 当前为 <b>机器原版</b>（系统自动生成，永久保留不被人工覆盖）。</span>
+            <div class="bf-vb-acts">
+              ${hasHuman
+                ? `<button id="btnBannerToHuman" class="btn xs primary" type="button">✍️ 查看人工调整版</button>`
+                : (S.canEdit ? `<button id="btnBannerCopyToHuman" class="btn xs primary" type="button">✍️ 拷贝到人工版并修改</button>` : '<span class="muted" style="font-size:11.5px">当日暂无人工调整版</span>')}
+            </div>
+          `;
+        } else if (!hasHuman) {
+          verBanner.innerHTML = `
+            <span>✍️ 当前日期尚未创建 <b>人工调整版</b>，不会影响机器原版。</span>
+            <div class="bf-vb-acts">
+              ${S.canEdit ? `
+                <button id="btnBannerCopyToHuman" class="btn xs primary" type="button">📋 从机器原版拷贝并修改</button>
+                <button id="btnBannerBlankHuman" class="btn xs" type="button">✎ 空白撰写人工计划</button>
+              ` : '<span class="muted" style="font-size:11.5px">仅管理员可创建人工调整版</span>'}
+            </div>
+          `;
+        } else {
+          verBanner.innerHTML = `
+            <span>✍️ 当前为 <b>人工调整版</b>（记录你的 Override、删减或仓位计划；随时可切回「🤖 机器原版」对照）。</span>
+            <div class="bf-vb-acts">
+              <button id="btnBannerToMachine" class="btn xs" type="button">🤖 对照机器原版</button>
+              ${S.canEdit ? `<button id="btnBannerEditHuman" class="btn xs primary" type="button">✎ 编辑人工版</button>` : ''}
+            </div>
+          `;
+        }
+        verBanner.classList.remove('hidden');
+        $('btnBannerToHuman')?.addEventListener('click', () => { S.briefingVersion = 'human'; S.briefingEditing = false; renderBriefingView(); });
+        $('btnBannerToMachine')?.addEventListener('click', () => { S.briefingVersion = 'machine'; S.briefingEditing = false; renderBriefingView(); });
+        $('btnBannerEditHuman')?.addEventListener('click', () => { S.briefingVersion = 'human'; S.briefingEditing = true; renderBriefingView(); });
+        $('btnBannerCopyToHuman')?.addEventListener('click', () => {
+          S.briefingVersion = 'human';
+          S.briefingEditing = true;
+          renderBriefingView();
+          if ($('bfTitleIn') && !$('bfTitleIn').value.trim()) {
+            $('bfTitleIn').value = `人工调整计划 · ${S.briefingDate || ''}`;
+          }
+          if ($('bfMarkdownIn') && !$('bfMarkdownIn').value.trim()) {
+            $('bfMarkdownIn').value = `> **人工调整 / Override 说明**：在此记录今天对机器早报的修正、方向取舍或特殊事件过滤。\n\n` + machineMd;
+          }
+          toast('已从机器原版拷贝到人工调整版，修改后点「💾 保存」即可 ✓');
+        });
+        $('btnBannerBlankHuman')?.addEventListener('click', () => {
+          S.briefingVersion = 'human';
+          S.briefingEditing = true;
+          renderBriefingView();
+          if ($('bfTitleIn')) $('bfTitleIn').value = `人工调整计划 · ${S.briefingDate || ''}`;
+          if ($('bfMarkdownIn')) $('bfMarkdownIn').value = `# 人工调整交易计划 · ${S.briefingDate || ''}\n\n## 今日核心判断与 Override\n- \n\n## 重点盯盘资产与价位\n- \n\n## 今日风控底线\n- \n`;
+        });
+      } else {
+        verBanner.classList.add('hidden');
+        verBanner.innerHTML = '';
+      }
     }
 
     const canWrite = S.canEdit && (isDaily || isRev);
     $('btnBriefingCsv')?.classList.toggle('hidden', !(isRev || isWk));
     $('btnBriefingCopy')?.classList.toggle('hidden', isWk);
-    $('btnBriefingRegen')?.classList.toggle('hidden', !canWrite);
+    $('btnBriefingRegen')?.classList.toggle('hidden', !(canWrite && (!isDaily || !isHumanVer)));
     $('btnBriefingEditToggle')?.classList.toggle('hidden', !canWrite);
     $('btnBriefingSave')?.classList.toggle('hidden', !(canWrite && S.briefingEditing));
     if ($('btnBriefingEditToggle')) {
-      $('btnBriefingEditToggle').textContent = S.briefingEditing ? '👁 预览' : '✎ 编辑';
+      $('btnBriefingEditToggle').textContent = S.briefingEditing ? '👁 预览' : (isDaily && !isHumanVer ? '✍️ 调整计划' : '✎ 编辑');
     }
 
     $('bfReader').classList.toggle('hidden', isWk || (S.briefingEditing && canWrite));
@@ -3056,16 +3348,23 @@
     if (S.briefingEditing && canWrite) {
       destroyBriefingCharts();
       $('bfLedgerMount')?.classList.add('hidden');
-      $('bfTitleIn').value = cur?.title || '';
+      $('bfManualReviewMount')?.classList.add('hidden');
+      $('bfTitleIn').value = activeTitle;
       $('bfMarkdownIn').value = md;
     } else if (isWk) {
       destroyBriefingCharts();
+      $('bfManualReviewMount')?.classList.add('hidden');
       renderWeeklyDashboard();
     } else {
       destroyBriefingCharts();
       renderReviewLedger();
-      $('bfReader').innerHTML = renderSimpleMarkdown(md);
-      mountBriefingCharts();
+      renderManualReviewBox();
+      if (isHumanVer && !humanMd) {
+        $('bfReader').innerHTML = `<div class="muted" style="padding:26px 8px;text-align:center">今日尚未创建人工调整版交易计划。点击上方「📋 从机器原版拷贝并修改」即可在不改动机器原版的前提下记录你的调整。</div>`;
+      } else {
+        $('bfReader').innerHTML = renderSimpleMarkdown(md);
+        mountBriefingCharts();
+      }
     }
   }
 
@@ -3270,7 +3569,8 @@
       S.briefingItems = bfRes.items || [];
       S.briefingPlaybook = bfRes.playbook || '';
       S.reviewItems = rvRes.items || [];
-      if (!S.briefingCurrent || S.briefingDate === bfRes.today) {
+      S.latestTradingDate = bfRes.latestTradingDate || rvRes.latestTradingDate || bfRes.today;
+      if (!S.briefingCurrent || S.briefingDate === S.latestTradingDate) {
         S.briefingCurrent = bfRes.current;
       }
       if (!S.reviewCurrent && rvRes.current) {
@@ -3278,8 +3578,8 @@
       }
       if (!S.briefingDate) {
         S.briefingDate = S.briefingMode === 'review'
-          ? (rvRes.current?.review_date || bfRes.current?.brief_date || bfRes.today)
-          : (bfRes.current?.brief_date || rvRes.current?.review_date || bfRes.today);
+          ? (rvRes.current?.review_date || bfRes.current?.brief_date || S.latestTradingDate)
+          : (bfRes.current?.brief_date || rvRes.current?.review_date || S.latestTradingDate);
       }
       if (S.briefingMode === 'weekly') {
         await loadWeeklyReview(S.weeklySelected);
@@ -3287,6 +3587,10 @@
       }
       if (S.briefingMode === 'review' && S.briefingDate && S.reviewCurrent?.review_date !== S.briefingDate) {
         await loadReviewDate(S.briefingDate, false);
+        return;
+      }
+      if (S.briefingMode === 'daily' && S.briefingDate && S.briefingCurrent?.brief_date !== S.briefingDate) {
+        await loadBriefingDate(S.briefingDate, false);
         return;
       }
       renderBriefingView();
@@ -3700,7 +4004,7 @@
           else if (img) img.remove();
           card.querySelectorAll('.bf-chart-canvas, .bf-chart-acts').forEach((el) => el.remove());
         });
-        // 复盘 / 周度模式一并把台账 KPI 与表格拼入 PDF
+        // 复盘 / 周度模式一并把台账 KPI、手动复盘与表格拼入 PDF
         const ledger = $('bfLedgerMount');
         let ledgerHtml = '';
         if (ledger && !ledger.classList.contains('hidden')) {
@@ -3708,19 +4012,30 @@
           lClone.querySelectorAll('.rl-filter-bar, .wk-sel').forEach((el) => el.remove());
           ledgerHtml = lClone.innerHTML;
         }
+        let manualHtml = '';
+        if (S.briefingMode === 'review' && S.reviewCurrent && (S.reviewCurrent.manual_review || S.reviewCurrent.actual_pnl)) {
+          const rv = S.reviewCurrent;
+          manualHtml = `<blockquote><b>✍️ 我的手动复盘 &amp; 实盘记录</b>`
+            + (rv.actual_pnl ? ` · 实盘 P&amp;L：<code>${esc(rv.actual_pnl)}</code>` : '')
+            + (rv.actual_trades !== null && rv.actual_trades !== undefined ? `（${esc(rv.actual_trades)} 笔）` : '')
+            + (rv.manual_review ? `<br>${esc(rv.manual_review).replace(/\n/g, '<br>')}` : '')
+            + `</blockquote>`;
+        }
         const fileBase = S.briefingMode === 'playbook'
           ? 'Trading-Playbook'
           : (S.briefingMode === 'weekly'
             ? `Weekly-Iteration-${S.weeklyData?.week || S.today}`
             : (S.briefingMode === 'review'
               ? `Daily-Review-${S.briefingDate || S.today}`
-              : `Daily-Market-Writeup-${S.briefingDate || S.today}`));
+              : (S.briefingVersion === 'human'
+                ? `Human-Plan-${S.briefingDate || S.today}`
+                : `Daily-Market-Writeup-${S.briefingDate || S.today}`)));
         const res = await fetch('/api/briefings/export-pdf', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: fileBase,
-            html: `${ledgerHtml}${S.briefingMode === 'weekly' ? '' : clone.innerHTML}`,
+            html: `${ledgerHtml}${manualHtml}${S.briefingMode === 'weekly' ? '' : clone.innerHTML}`,
             dark_charts: document.documentElement.dataset.theme === 'dark',
           }),
         });
@@ -3762,23 +4077,31 @@
     document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
       b.addEventListener('click', () => {
         const targetMode = b.dataset.bfmode;
-        const d = S.briefingDate || S.today;
+        const d = S.briefingDate || S.latestTradingDate || S.today;
         if (targetMode === 'review') loadReviewDate(d, false);
         else loadBriefingDate(d, false);
+      });
+    });
+    document.querySelectorAll('#bfVerSeg [data-bfver]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.briefingVersion = b.dataset.bfver === 'human' ? 'human' : 'machine';
+        S.briefingEditing = false;
+        renderBriefingView();
       });
     });
     $('btnBriefingCsv')?.addEventListener('click', () => {
       const qs = S.briefingMode === 'weekly'
         ? `week=${encodeURIComponent(S.weeklyData?.week || '')}`
-        : `review_date=${encodeURIComponent(S.briefingDate || S.today)}`;
+        : `review_date=${encodeURIComponent(S.briefingDate || S.latestTradingDate || S.today)}`;
       window.location.href = `/api/reviews/export-csv?${qs}`;
       toast('正在下载 Excel 兼容 CSV 台账 ✓');
     });
     $('btnBriefingCopy')?.addEventListener('click', async () => {
       const curObj = S.briefingMode === 'review' ? S.reviewCurrent : S.briefingCurrent;
+      const isHuman = S.briefingMode === 'daily' && S.briefingVersion === 'human';
       const rawMd = S.briefingMode === 'playbook'
         ? S.briefingPlaybook
-        : (S.briefingEditing ? $('bfMarkdownIn').value : (curObj?.markdown || ''));
+        : (S.briefingEditing ? $('bfMarkdownIn').value : (isHuman ? (curObj?.human_markdown || '') : (curObj?.machine_markdown || curObj?.markdown || '')));
       if (!rawMd) return;
       const md = rawMd.replace(/^\[\[(?:CHARTS|REVIEW_CHARTS):([^\]]+)\]\]$/gm, (_, g) => `> [配图：${g.split(',').map((x) => x.trim().split('@')[0].replace(':', ' ').toUpperCase()).join(' / ')}]`);
       try {
@@ -3794,6 +4117,21 @@
       else loadBriefingDate(S.briefingDate, true);
     });
     $('btnBriefingEditToggle')?.addEventListener('click', () => {
+      // 在早报「机器原版」下点编辑时，自动切到「人工调整版」并预填机器原版（永不覆盖机器原版）
+      if (!S.briefingEditing && S.briefingMode === 'daily' && S.briefingVersion === 'machine') {
+        const cur = S.briefingCurrent;
+        const machineMd = cur?.machine_markdown || cur?.markdown || '';
+        const hasH = Boolean(cur?.has_human_version);
+        S.briefingVersion = 'human';
+        S.briefingEditing = true;
+        renderBriefingView();
+        if (!hasH && $('bfMarkdownIn') && !$('bfMarkdownIn').value.trim()) {
+          $('bfTitleIn').value = `人工调整计划 · ${S.briefingDate || ''}`;
+          $('bfMarkdownIn').value = `> **人工调整 / Override 说明**：\n\n` + machineMd;
+          toast('已切换至「✍️ 人工调整版」并拷贝机器原版，原版保持不变 ✓');
+        }
+        return;
+      }
       S.briefingEditing = !S.briefingEditing;
       renderBriefingView();
     });
@@ -3810,6 +4148,16 @@
           S.briefingEditing = false;
           renderBriefingView();
           toast('当日复盘已保存 ✓');
+        } else if (S.briefingVersion === 'human') {
+          const res = await api('PUT', `/api/briefings/${encodeURIComponent(S.briefingDate)}/human`, {
+            title: $('bfTitleIn').value,
+            markdown: $('bfMarkdownIn').value,
+          });
+          S.briefingCurrent = res.item;
+          S.briefingItems = res.items || S.briefingItems;
+          S.briefingEditing = false;
+          renderBriefingView();
+          toast('人工调整版早报已保存（机器原版完整保留） ✓');
         } else {
           const res = await api('PUT', `/api/briefings/${encodeURIComponent(S.briefingDate)}`, {
             title: $('bfTitleIn').value,
@@ -3877,13 +4225,18 @@
     $('btnZoomToJournal').addEventListener('click', async () => {
       const sym = S.zoomSymbol;
       closeZoomModal();
+      openBriefingOrReview(S.briefingDate || S.latestTradingDate || S.today, 'review');
       if (sym) {
-        const cur = await ensureEntryForCurrentChart();
-        const nextSyms = [...new Set([...(cur.symbols || []), sym])].slice(0, 12);
-        cur.symbols = nextSyms;
-        switchView('journal');
-        scheduleSave();
-        toast(`已将 ${sym} 小图插入当前复盘 ✓`);
+        setTimeout(() => {
+          const ta = $('rvManualReviewIn');
+          if (ta) {
+            const prefix = ta.value.trim() ? `${ta.value.trim()}\n` : '';
+            ta.value = `${prefix}- [${sym}] `;
+            ta.focus();
+            ta.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          toast(`已跳转到「🌙 复盘」手动复盘框（已填入 ${sym}） ✓`);
+        }, 380);
       }
     });
     $('btnZoomReset').addEventListener('click', () => {
@@ -4239,8 +4592,17 @@
     } else if (rawView === 'weekly') {
       S.briefingMode = 'weekly';
       switchView('briefing');
+    } else if (rawView === 'briefing') {
+      S.briefingMode = 'daily';
+      if (params.get('date')) S.briefingDate = params.get('date');
+      if (params.get('ver') === 'human') S.briefingVersion = 'human';
+      switchView('briefing');
     } else {
-      switchView(rawView);
+      if (rawView === 'rules' && params.get('date')) {
+        S.selectedCalDate = params.get('date');
+        S.calMonth = params.get('date').slice(0, 7);
+      }
+      switchView(rawView === 'journal' ? 'briefing' : rawView);
     }
     startAutoRefreshLoop();
     pollSignalRadar({ initial: true });

@@ -43,6 +43,11 @@ class BriefingSaveReq(BaseModel):
     markdown: str = ""
 
 
+class BriefingHumanSaveReq(BaseModel):
+    title: str = ""
+    markdown: str = ""
+
+
 class BriefingPdfReq(BaseModel):
     title: str = "Daily-Market-Writeup"
     html: str = ""
@@ -53,6 +58,12 @@ class ReviewSaveReq(BaseModel):
     title: str = ""
     markdown: str = ""
     reflections: list[str] | None = None
+
+
+class ReviewManualSaveReq(BaseModel):
+    manual_review: str = ""
+    actual_pnl: str = ""
+    actual_trades: int | None = None
 
 
 class ReviewSignalPatchReq(BaseModel):
@@ -273,11 +284,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/briefings")
     def api_briefings_list() -> dict[str, Any]:
-        """获取每日早报存档列表 + 自动确保今日早报已生成。"""
-        today_item = briefing.get_or_create_briefing(conn, regenerate=False)
+        """获取每日早报存档列表 + 自动确保最近一个交易日早报已生成（周六/周日不自动生成）。"""
+        latest_td = db.latest_trading_date_str()
+        today_item = briefing.get_or_create_briefing(conn, latest_td, regenerate=False)
         return {
             "ok": True,
             "today": db.today_str(),
+            "latestTradingDate": latest_td,
+            "isWeekendToday": db.is_weekend_date(db.today_str()),
             "current": today_item,
             "items": briefing.list_briefings(conn),
             "playbook": briefing.PLAYBOOK_MARKDOWN,
@@ -317,27 +331,36 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     @app.get("/api/briefings/{brief_date}")
     def api_briefing_get(brief_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
         allow_regen = bool(regenerate and (request is None or auth.is_admin_request(request)))
-        target = db.today_str() if brief_date == "today" else brief_date
+        target = db.latest_trading_date_str() if brief_date == "today" else brief_date
         item = briefing.get_or_create_briefing(conn, target, regenerate=allow_regen)
         return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
 
     @app.put("/api/briefings/{brief_date}")
     def api_briefing_save(brief_date: str, req: BriefingSaveReq, request: Request) -> dict[str, Any]:
         auth.require_admin(request)
-        target = db.today_str() if brief_date == "today" else brief_date
+        target = db.latest_trading_date_str() if brief_date == "today" else brief_date
         item = briefing.save_briefing(conn, target, req.title, req.markdown)
+        return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
+
+    @app.put("/api/briefings/{brief_date}/human")
+    def api_briefing_save_human(brief_date: str, req: BriefingHumanSaveReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
+        target = db.latest_trading_date_str() if brief_date == "today" else brief_date
+        item = briefing.save_human_briefing(conn, target, req.title, req.markdown)
         return {"ok": True, "item": item, "items": briefing.list_briefings(conn)}
 
     # ---------- Daily System Review, Hypothetical P&L Ledger, Excel Export & Weekly Iteration ----------
     @app.get("/api/reviews")
     def api_reviews_list() -> dict[str, Any]:
-        """返回全部每日复盘存档列表；如尚未生成则默认列出最新一日（若有 2026-12-04 或今日）。"""
+        """返回全部每日复盘存档列表；如尚未生成则默认使用最近一个交易日（周六/周日不自动生成）。"""
         items = review.list_reviews(conn)
-        default_date = items[0]["review_date"] if items else db.today_str()
+        latest_td = db.latest_trading_date_str()
+        default_date = items[0]["review_date"] if items else latest_td
         current = review.get_or_create_review(conn, default_date, regenerate=False)
         return {
             "ok": True,
             "today": db.today_str(),
+            "latestTradingDate": latest_td,
             "current": current,
             "items": review.list_reviews(conn),
         }
@@ -349,7 +372,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/reviews/charts")
     def api_reviews_charts(review_date: str = "", specs: str = "") -> dict[str, Any]:
-        target = review_date.strip() or db.today_str()
+        target = review_date.strip() or db.latest_trading_date_str()
         spec_list = [x.strip() for x in specs.split(",") if x.strip()]
         return review.build_review_charts_bundle(conn, target, spec_list)
 
@@ -371,15 +394,28 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     @app.get("/api/reviews/{review_date}")
     def api_review_get(review_date: str, regenerate: bool = False, request: Request = None) -> dict[str, Any]:
         allow_regen = bool(regenerate and (request is None or auth.is_admin_request(request)))
-        target = db.today_str() if review_date == "today" else review_date
+        target = db.latest_trading_date_str() if review_date == "today" else review_date
         item = review.get_or_create_review(conn, target, regenerate=allow_regen)
         return {"ok": True, "item": item, "items": review.list_reviews(conn)}
 
     @app.put("/api/reviews/{review_date}")
     def api_review_save(review_date: str, req: ReviewSaveReq, request: Request) -> dict[str, Any]:
         auth.require_admin(request)
-        target = db.today_str() if review_date == "today" else review_date
+        target = db.latest_trading_date_str() if review_date == "today" else review_date
         item = review.save_review(conn, target, req.title, req.markdown, req.reflections)
+        return {"ok": True, "item": item, "items": review.list_reviews(conn)}
+
+    @app.put("/api/reviews/{review_date}/manual")
+    def api_review_save_manual(review_date: str, req: ReviewManualSaveReq, request: Request) -> dict[str, Any]:
+        auth.require_admin(request)
+        target = db.latest_trading_date_str() if review_date == "today" else review_date
+        item = review.save_manual_review(
+            conn,
+            target,
+            manual_review=req.manual_review,
+            actual_pnl=req.actual_pnl,
+            actual_trades=req.actual_trades,
+        )
         return {"ok": True, "item": item, "items": review.list_reviews(conn)}
 
     @app.patch("/api/reviews/signals/{signal_id}")
@@ -1240,81 +1276,164 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {"ok": True}
 
     # ---------- Daily Package Calendar (Track Everything) ----------
+    def _calendar_briefing_summary(row: Any) -> dict[str, Any] | None:
+        if not row:
+            return None
+        d = dict(row)
+        has_h = bool((d.get("human_markdown") or "").strip())
+        return {
+            "brief_date": d["brief_date"],
+            "title": d["title"],
+            "summary": d.get("summary") or "",
+            "has_human_version": has_h,
+            "human_title": (d.get("human_title") or "").strip(),
+            "human_preview": ((d.get("human_markdown") or "").strip())[:240],
+            "updated_at": d.get("updated_at") or "",
+            "human_updated_at": d.get("human_updated_at") or "",
+        }
+
+    def _calendar_review_summary(row: Any) -> dict[str, Any] | None:
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            st = json.loads(d.get("stats_json") or "{}")
+        except Exception:
+            st = {}
+        ov = st.get("overall") or {}
+        al = st.get("aligned4h") or {}
+        manual_txt = (d.get("manual_review") or "").strip()
+        actual_pnl = (d.get("actual_pnl") or "").strip()
+        actual_trades = d.get("actual_trades")
+        return {
+            "review_date": d["review_date"],
+            "title": d["title"],
+            "summary": d.get("summary") or "",
+            "overall": ov,
+            "aligned4h": al,
+            "manual_review": manual_txt,
+            "actual_pnl": actual_pnl,
+            "actual_trades": actual_trades,
+            "has_manual_review": bool(manual_txt or actual_pnl or actual_trades is not None),
+            "manual_updated_at": d.get("manual_updated_at") or "",
+            "updated_at": d.get("updated_at") or "",
+        }
+
     @app.get("/api/calendar")
     def api_calendar(month: str = "") -> dict[str, Any]:
-        """按月返回每天打包好的 Daily Package（盘前计划 + 市场快照 + 盘后复盘 + 关键事件日历）。"""
+        """按月返回每天打包好的 Daily Package（早报/人工计划 + 盘前快照 + 自动与手动复盘 + 系统/实盘 PnL + 关键事件）。"""
         m = month.strip()
         if not re.fullmatch(r"\d{4}-\d{2}", m):
             m = db.today_str()[:7]
         like = f"{m}-%"
         plan_rows = conn.execute("SELECT * FROM daily_plans WHERE plan_date LIKE ? ORDER BY plan_date ASC", (like,)).fetchall()
         entry_rows = conn.execute("SELECT * FROM entries WHERE trade_date LIKE ? ORDER BY trade_date ASC, id DESC", (like,)).fetchall()
+        bf_rows = conn.execute("SELECT * FROM daily_briefings WHERE brief_date LIKE ? ORDER BY brief_date ASC", (like,)).fetchall()
+        rv_rows = conn.execute("SELECT * FROM daily_reviews WHERE review_date LIKE ? ORDER BY review_date ASC", (like,)).fetchall()
         month_events = events.events_by_month(conn, m)
+
+        def _ensure_day(dstr: str) -> dict[str, Any]:
+            if dstr not in days:
+                days[dstr] = {
+                    "date": dstr,
+                    "plan": db.plan_to_dict(None, dstr),
+                    "briefing": None,
+                    "review": None,
+                    "entries": [],
+                    "events": [],
+                }
+            return days[dstr]
 
         days: dict[str, dict[str, Any]] = {}
         for pr in plan_rows:
             pd = db.plan_to_dict(pr)
-            dstr = pd["plan_date"]
-            days[dstr] = {
-                "date": dstr,
-                "plan": pd,
-                "entries": [],
-                "events": [],
-            }
+            _ensure_day(pd["plan_date"])["plan"] = pd
+        for br in bf_rows:
+            b_sum = _calendar_briefing_summary(br)
+            if b_sum:
+                _ensure_day(b_sum["brief_date"])["briefing"] = b_sum
+        for rr in rv_rows:
+            r_sum = _calendar_review_summary(rr)
+            if r_sum:
+                _ensure_day(r_sum["review_date"])["review"] = r_sum
         for er in entry_rows:
             ed = db.entry_to_dict(conn, er)
-            dstr = ed["trade_date"]
-            if dstr not in days:
-                days[dstr] = {
-                    "date": dstr,
-                    "plan": db.plan_to_dict(None, dstr),
-                    "entries": [],
-                    "events": [],
-                }
-            days[dstr]["entries"].append(ed)
+            _ensure_day(ed["trade_date"])["entries"].append(ed)
         for dstr, ev_list in month_events.items():
-            if dstr not in days:
-                days[dstr] = {
-                    "date": dstr,
-                    "plan": db.plan_to_dict(None, dstr),
-                    "entries": [],
-                    "events": [],
-                }
-            days[dstr]["events"] = ev_list
+            _ensure_day(dstr)["events"] = ev_list
 
         # 为每一天汇总简明 Package 元信息（用于日历格子渲染）
         out_days: dict[str, dict[str, Any]] = {}
         for dstr, pkg in days.items():
             p = pkg["plan"]
+            bf = pkg.get("briefing")
+            rv = pkg.get("review")
             ents = pkg["entries"]
             evs = pkg.get("events") or []
+            ov = (rv or {}).get("overall") or {}
+            sys_total = int(ov.get("total") or 0)
+            sys_net_r = float(ov["netR"]) if sys_total > 0 and ov.get("netR") is not None else None
+            sys_net_pct = float(ov["netPct"]) if sys_total > 0 and ov.get("netPct") is not None else None
+            sys_wr = float(ov["winRate"]) if sys_total > 0 and ov.get("winRate") is not None else None
+            actual_pnl = ((rv or {}).get("actual_pnl") or "").strip() or next((e["pnl"] for e in ents if e.get("pnl")), "")
+            actual_trades = (rv or {}).get("actual_trades")
+
             outcomes = [e["outcome"] for e in ents]
-            primary_outcome = (
-                "win" if "win" in outcomes else
-                ("loss" if "loss" in outcomes else
-                ("missed" if "missed" in outcomes else
-                ("review" if outcomes else "")))
-            )
+            if "win" in outcomes:
+                primary_outcome = "win"
+            elif "loss" in outcomes:
+                primary_outcome = "loss"
+            elif "missed" in outcomes:
+                primary_outcome = "missed"
+            elif outcomes:
+                primary_outcome = "review"
+            elif sys_net_r is not None:
+                primary_outcome = "win" if sys_net_r > 0 else ("loss" if sys_net_r < 0 else "review")
+            elif rv:
+                primary_outcome = "review"
+            else:
+                primary_outcome = ""
+
             tags = []
             for e in ents:
                 for t in (e.get("bias_tags") or []):
                     if t not in tags:
                         tags.append(t)
-            decision_preview = (p.get("step3_note") or p.get("plan_note") or p.get("step1_note") or "").strip()
+            decision_preview = (
+                (bf.get("human_title") if bf and bf.get("has_human_version") else "")
+                or (p.get("step3_note") or p.get("plan_note") or p.get("step1_note") or "")
+                or (bf.get("title") if bf else "")
+            ).strip()
+            title_preview = (
+                (rv.get("manual_review")[:36] if rv and rv.get("manual_review") else "")
+                or (ents[0]["title"][:36] if ents else "")
+            )
             out_days[dstr] = {
                 "date": dstr,
-                "hasPlan": bool(p.get("has_plan")),
-                "hasReview": bool(ents),
+                "hasPlan": bool(p.get("has_plan")) or bool(bf),
+                "hasBriefing": bool(bf),
+                "hasHumanPlan": bool(bf and bf.get("has_human_version")),
+                "hasReview": bool(ents) or bool(rv),
+                "hasReviewDoc": bool(rv),
+                "hasManualReview": bool(rv and rv.get("has_manual_review")),
                 "hasEvents": bool(evs),
                 "highImpactEvent": any(ev.get("impact") == "high" for ev in evs),
                 "entryCount": len(ents),
                 "primaryOutcome": primary_outcome,
-                "pnl": next((e["pnl"] for e in ents if e.get("pnl")), ""),
-                "decisionPreview": decision_preview[:40],
-                "titlePreview": ents[0]["title"][:36] if ents else "",
+                "pnl": actual_pnl,
+                "actualPnl": actual_pnl,
+                "actualTrades": actual_trades,
+                "sysNetR": sys_net_r,
+                "sysNetPct": sys_net_pct,
+                "sysWinRate": sys_wr,
+                "sysTotal": sys_total,
+                "decisionPreview": decision_preview[:44],
+                "titlePreview": title_preview,
                 "tags": tags[:4],
                 "marketSnapshot": p.get("market_snapshot") or {},
                 "plan": p,
+                "briefing": bf,
+                "review": rv,
                 "entries": ents,
                 "events": evs,
             }
@@ -1328,15 +1447,19 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/packages/{plan_date}")
     def api_daily_package(plan_date: str) -> dict[str, Any]:
-        """获取某一天的完整 Daily Package（盘前计划 + 当日所有复盘文章 + 当日关键事件）。"""
+        """获取某一天的完整 Daily Package（早报/人工计划 + 自动与手动复盘 + 当日所有历史笔记 + 关键事件）。"""
         d = plan_date.strip()
         pr = conn.execute("SELECT * FROM daily_plans WHERE plan_date=?", (d,)).fetchone()
+        br = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (d,)).fetchone()
+        rr = conn.execute("SELECT * FROM daily_reviews WHERE review_date=?", (d,)).fetchone()
         erows = conn.execute("SELECT * FROM entries WHERE trade_date=? ORDER BY id DESC", (d,)).fetchall()
         day_events = events.list_events(conn, start_date=d, end_date=d) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) else []
         return {
             "ok": True,
             "date": d,
             "plan": db.plan_to_dict(pr, d),
+            "briefing": _calendar_briefing_summary(br),
+            "review": _calendar_review_summary(rr),
             "entries": [db.entry_to_dict(conn, r) for r in erows],
             "events": day_events,
         }

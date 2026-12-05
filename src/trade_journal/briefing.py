@@ -459,49 +459,86 @@ def build_briefing_charts_bundle(conn: sqlite3.Connection, specs: list[str], ext
     return {"ok": True, "charts": out}
 
 
+def _normalize_briefing_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    machine_md = (d.get("machine_markdown") or d.get("markdown") or "").strip()
+    human_md = (d.get("human_markdown") or "").strip()
+    human_title = (d.get("human_title") or "").strip()
+    d["machine_markdown"] = machine_md
+    d["human_markdown"] = human_md
+    d["human_title"] = human_title
+    d["human_updated_at"] = d.get("human_updated_at") or ""
+    d["has_human_version"] = bool(human_md)
+    d["is_weekend"] = db.is_weekend_date(str(d.get("brief_date") or ""))
+    return d
+
+
 def get_or_create_briefing(
     conn: sqlite3.Connection,
     brief_date: str | None = None,
     *,
     regenerate: bool = False,
 ) -> dict[str, Any]:
-    target = brief_date or db.today_str()
-    today = db.today_str()
+    target = (brief_date or "").strip() or db.latest_trading_date_str()
+    latest_td = db.latest_trading_date_str()
     row = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (target,)).fetchone()
     if row and not regenerate:
-        if target != today or int(row["edited_by_user"] or 0) == 1:
-            return dict(row)
+        norm = _normalize_briefing_row(row)
+        if target != latest_td or int(row["edited_by_user"] or 0) == 1:
+            return norm
         try:
             age_sec = (datetime.now(db.CN) - datetime.fromisoformat(row["updated_at"])).total_seconds()
             if age_sec < 900:
-                return dict(row)
+                return norm
         except Exception:
             pass
 
-    if row and target != today and not regenerate:
-        return dict(row)
+    if row and target != latest_td and not regenerate:
+        return _normalize_briefing_row(row)
+
+    # 周六/周日休市不自动落库生成早报，避免污染档案列表
+    if not row and db.is_weekend_date(target) and not regenerate:
+        return {
+            "brief_date": target,
+            "title": f"周末休市 · {target}",
+            "summary": "周六/周日美股休市，系统仅在周一至周五自动生成早报与每日复盘。",
+            "markdown": (
+                f"# 周末休市 · {target}\n\n"
+                f"> 周六/周日美股休市，系统仅在 **周一至周五** 自动生成每日早报与复盘。请点击左侧最近一个交易日（`{latest_td}`）或切换至 **「📊 每周迭代汇总」**。\n"
+            ),
+            "machine_markdown": (
+                f"# 周末休市 · {target}\n\n"
+                f"> 周六/周日美股休市，系统仅在 **周一至周五** 自动生成每日早报与复盘。请点击左侧最近一个交易日（`{latest_td}`）或切换至 **「📊 每周迭代汇总」**。\n"
+            ),
+            "human_title": "",
+            "human_markdown": "",
+            "human_updated_at": "",
+            "has_human_version": False,
+            "edited_by_user": 0,
+            "updated_at": db.now_iso(),
+            "is_weekend": True,
+        }
 
     payload = build_daily_briefing_payload(conn, target)
     now = db.now_iso()
     conn.execute(
         """
-        INSERT INTO daily_briefings (brief_date, title, summary, markdown, edited_by_user, updated_at)
-        VALUES (?, ?, ?, ?, 0, ?)
+        INSERT INTO daily_briefings (
+            brief_date, title, summary, markdown, machine_markdown, edited_by_user, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, 0, ?)
         ON CONFLICT(brief_date) DO UPDATE SET
             title=excluded.title,
             summary=excluded.summary,
             markdown=excluded.markdown,
-            edited_by_user=0,
+            machine_markdown=excluded.machine_markdown,
             updated_at=excluded.updated_at
         """,
-        (payload["brief_date"], payload["title"], payload["summary"], payload["markdown"], now),
+        (payload["brief_date"], payload["title"], payload["summary"], payload["markdown"], payload["markdown"], now),
     )
     conn.commit()
-    return {
-        **payload,
-        "edited_by_user": 0,
-        "updated_at": now,
-    }
+    fresh = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (target,)).fetchone()
+    return _normalize_briefing_row(fresh)
 
 
 def save_briefing(conn: sqlite3.Connection, brief_date: str, title: str, markdown: str) -> dict[str, Any]:
@@ -514,36 +551,89 @@ def save_briefing(conn: sqlite3.Connection, brief_date: str, title: str, markdow
         if s and not s.startswith("#") and not s.startswith("|") and not s.startswith("---") and not s.startswith("[["):
             summary = s[:180]
             break
+    prev = conn.execute("SELECT machine_markdown, markdown FROM daily_briefings WHERE brief_date=?", (brief_date,)).fetchone()
+    machine_md = (prev["machine_markdown"] or prev["markdown"] or clean_md) if prev else clean_md
     conn.execute(
         """
-        INSERT INTO daily_briefings (brief_date, title, summary, markdown, edited_by_user, updated_at)
-        VALUES (?, ?, ?, ?, 1, ?)
+        INSERT INTO daily_briefings (brief_date, title, summary, markdown, machine_markdown, edited_by_user, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
         ON CONFLICT(brief_date) DO UPDATE SET
             title=excluded.title,
             summary=excluded.summary,
             markdown=excluded.markdown,
+            machine_markdown=CASE WHEN daily_briefings.machine_markdown='' THEN excluded.machine_markdown ELSE daily_briefings.machine_markdown END,
             edited_by_user=1,
             updated_at=excluded.updated_at
         """,
-        (brief_date, clean_title, summary, clean_md, now),
+        (brief_date, clean_title, summary, clean_md, machine_md, now),
     )
     conn.commit()
-    return {
-        "brief_date": brief_date,
-        "title": clean_title,
-        "summary": summary,
-        "markdown": clean_md,
-        "edited_by_user": 1,
-        "updated_at": now,
-    }
+    fresh = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (brief_date,)).fetchone()
+    return _normalize_briefing_row(fresh)
+
+
+def save_human_briefing(
+    conn: sqlite3.Connection,
+    brief_date: str,
+    human_title: str,
+    human_markdown: str,
+) -> dict[str, Any]:
+    """保存人工调整版早报/交易计划，严格保留机器原版 machine_markdown 不被覆盖。"""
+    target = (brief_date or "").strip() or db.latest_trading_date_str()
+    row = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (target,)).fetchone()
+    if not row:
+        if db.is_weekend_date(target):
+            now0 = db.now_iso()
+            stub = f"# 周末人工计划 · {target}\n"
+            conn.execute(
+                """
+                INSERT INTO daily_briefings (brief_date, title, summary, markdown, machine_markdown, edited_by_user, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                """,
+                (target, f"周末人工计划 · {target}", "手动记录", stub, stub, now0),
+            )
+            conn.commit()
+        else:
+            get_or_create_briefing(conn, target, regenerate=False)
+
+    now = db.now_iso()
+    clean_htitle = (human_title or f"人工调整计划 · {target}").strip()
+    clean_hmd = (human_markdown or "").strip()
+    conn.execute(
+        """
+        UPDATE daily_briefings
+        SET human_title=?,
+            human_markdown=?,
+            human_updated_at=?,
+            edited_by_user=CASE WHEN ? != '' THEN 1 ELSE edited_by_user END
+        WHERE brief_date=?
+        """,
+        (clean_htitle, clean_hmd, now if clean_hmd else "", clean_hmd, target),
+    )
+    conn.commit()
+    fresh = conn.execute("SELECT * FROM daily_briefings WHERE brief_date=?", (target,)).fetchone()
+    return _normalize_briefing_row(fresh)
 
 
 def list_briefings(conn: sqlite3.Connection, limit: int = 45) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT brief_date, title, summary, edited_by_user, updated_at FROM daily_briefings ORDER BY brief_date DESC LIMIT ?",
+        """
+        SELECT brief_date, title, summary, human_title, human_updated_at,
+               CASE WHEN TRIM(human_markdown) != '' THEN 1 ELSE 0 END AS has_human_version,
+               edited_by_user, updated_at
+        FROM daily_briefings
+        ORDER BY brief_date DESC
+        LIMIT ?
+        """,
         (limit,),
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [
+        {
+            **dict(r),
+            "has_human_version": bool(r["has_human_version"]),
+        }
+        for r in rows
+    ]
 
 
 class PdfExportUnavailableError(RuntimeError):
