@@ -79,7 +79,7 @@
     morningSummary: null,
     morningChartsCache: {},
     morningLoaded: false,
-    briefingMode: 'daily', // daily | review | weekly | playbook
+    briefingMode: 'daily', // daily | review | weekly | backtest | playbook
     briefingVersion: 'machine', // machine | human
     briefingDate: null,
     latestTradingDate: '',
@@ -92,6 +92,17 @@
     reviewShowIgnored: false,
     weeklyData: null,
     weeklySelected: '',
+    backtestData: null,
+    backtestLoading: false,
+    backtestParams: {
+      days: 30,
+      universe: 'all',
+      mode: 'matrix',
+      tp_r: 2.0,
+      skip_btc_long: true,
+    },
+    backtestAssetFilter: 'ALL',
+    backtestAssetQuery: '',
     briefingPlaybook: '',
     briefingEditing: false,
     zoomSymbol: null,
@@ -122,6 +133,7 @@
   let zoomPriceLines = [];
   let mtfCharts = [];
   let briefingCharts = [];
+  let backtestChartInstance = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -3089,6 +3101,402 @@
     $('selWeeklyKey')?.addEventListener('change', (ev) => loadWeeklyReview(ev.target.value));
   }
 
+  function destroyBacktestChart() {
+    if (backtestChartInstance) {
+      try { backtestChartInstance.remove(); } catch {}
+      backtestChartInstance = null;
+    }
+  }
+
+  function buildBacktestQueryString(p = S.backtestParams, extra = {}) {
+    const q = new URLSearchParams({
+      days: String(p.days || 30),
+      universe: p.universe || 'all',
+      mode: p.mode || 'matrix',
+      tp_r: String(p.tp_r || 2.0),
+      skip_btc_long: p.skip_btc_long ? 'true' : 'false',
+      ...extra,
+    });
+    return q.toString();
+  }
+
+  async function loadBacktest(force = false) {
+    S.briefingMode = 'backtest';
+    S.briefingEditing = false;
+    S.backtestLoading = true;
+    renderBriefingView();
+    try {
+      const qs = buildBacktestQueryString(S.backtestParams, force ? { force: 'true' } : {});
+      const res = await api('GET', `/api/backtest?${qs}`);
+      S.backtestData = res;
+    } catch (e) {
+      toast(`回测失败：${e.message}`);
+    } finally {
+      S.backtestLoading = false;
+      renderBriefingView();
+    }
+  }
+
+  function mountBacktestEquityChart(curve) {
+    destroyBacktestChart();
+    const el = $('btEquityChart');
+    if (!el || !curve || !curve.length || typeof LightweightCharts === 'undefined') return;
+    const th = chartThemeOpts(11);
+    const chart = LightweightCharts.createChart(el, {
+      width: el.clientWidth || 820,
+      height: el.clientHeight || 250,
+      layout: th.layout,
+      grid: th.grid,
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: {
+        borderColor: th.rightPriceScale.borderColor,
+        borderVisible: true,
+        scaleMargins: { top: 0.12, bottom: 0.18 },
+      },
+      timeScale: {
+        borderColor: th.timeScale.borderColor,
+        borderVisible: true,
+        timeVisible: false,
+      },
+      ...FULL_CHART_INTERACTION,
+    });
+    const finalR = Number(curve[curve.length - 1]?.cumR || 0);
+    const isPos = finalR >= 0;
+    const hist = chart.addHistogramSeries({
+      priceScaleId: '',
+      priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+    });
+    hist.priceScale().applyOptions({ scaleMargins: { top: 0.72, bottom: 0 } });
+    hist.setData(curve.map((pt) => ({
+      time: pt.date,
+      value: Number(pt.dayR || 0),
+      color: Number(pt.dayR || 0) >= 0 ? 'rgba(22, 163, 74, 0.45)' : 'rgba(220, 38, 38, 0.45)',
+    })));
+    const area = chart.addAreaSeries({
+      lineColor: isPos ? '#16a34a' : '#dc2626',
+      topColor: isPos ? 'rgba(22, 163, 74, 0.28)' : 'rgba(220, 38, 38, 0.28)',
+      bottomColor: isPos ? 'rgba(22, 163, 74, 0.02)' : 'rgba(220, 38, 38, 0.02)',
+      lineWidth: 2,
+      priceFormat: { type: 'custom', formatter: (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}R` },
+    });
+    area.setData(curve.map((pt) => ({ time: pt.date, value: Number(pt.cumR || 0) })));
+    area.createPriceLine({
+      price: 0,
+      color: '#64748b',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: false,
+      title: '0R',
+    });
+    chart.timeScale().fitContent();
+    backtestChartInstance = chart;
+  }
+
+  function renderBacktestDashboard() {
+    const mount = $('bfLedgerMount');
+    if (!mount) return;
+    destroyBacktestChart();
+    const p = S.backtestParams;
+    const bt = S.backtestData;
+    const fmtR = (r) => `${Number(r || 0) >= 0 ? '+' : ''}${Number(r || 0).toFixed(1)}R`;
+    const fmtPct = (v) => `${Number(v || 0) >= 0 ? '+' : ''}${Number(v || 0).toFixed(2)}%`;
+
+    const controlsHtml = `
+      <div class="bt-head">
+        <div>
+          <h2 style="margin:0 0 4px;border:0;padding:0">🧪 策略回测（Full-Universe Backtest）</h2>
+          <div class="muted" style="font-size:12.5px">
+            零前视逐根 15M 收盘回放 · 同点共振合并 1 仓 + 单标的最多 1 笔在途仓位 · 覆盖 8 大宏观 + 11 只 ETF + 9 大赛道 57 只个股。
+          </div>
+        </div>
+        <div class="bt-head-acts">
+          <button id="btnBtRun" class="btn xs primary" type="button" ${S.backtestLoading ? 'disabled' : ''}>${S.backtestLoading ? '⏳ 计算中…' : '▶ 运行回测'}</button>
+        </div>
+      </div>
+      <div class="bt-controls">
+        <label class="bt-ctrl">
+          <span>回测周期</span>
+          <select id="btDaysSel">
+            <option value="7" ${p.days === 7 ? 'selected' : ''}>近 7 天</option>
+            <option value="14" ${p.days === 14 ? 'selected' : ''}>近 14 天</option>
+            <option value="30" ${p.days === 30 ? 'selected' : ''}>近 1 个月 (30天)</option>
+          </select>
+        </label>
+        <label class="bt-ctrl">
+          <span>信号对齐口径</span>
+          <select id="btModeSel">
+            <option value="matrix" ${p.mode === 'matrix' ? 'selected' : ''}>⚡ 实盘矩阵口径（宏观不逆4H + ETF/个股严4H共振）</option>
+            <option value="strict_4h" ${p.mode === 'strict_4h' ? 'selected' : ''}>🎯 全盘严格 4H + 15M 同向共振</option>
+            <option value="non_counter" ${p.mode === 'non_counter' ? 'selected' : ''}>🌐 全盘不逆 4H（含 4H 空窗纯 15M）</option>
+          </select>
+        </label>
+        <label class="bt-ctrl">
+          <span>资产范围</span>
+          <select id="btUniSel">
+            <option value="all" ${p.universe === 'all' ? 'selected' : ''}>全盘 76 标的（宏观+ETF+个股）</option>
+            <option value="macro" ${p.universe === 'macro' ? 'selected' : ''}>仅 8 大宏观资产</option>
+            <option value="etfs" ${p.universe === 'etfs' ? 'selected' : ''}>仅 11 只板块 ETF</option>
+            <option value="stocks" ${p.universe === 'stocks' ? 'selected' : ''}>仅 9 大赛道个股 (57只)</option>
+          </select>
+        </label>
+        <label class="bt-ctrl">
+          <span>止盈目标</span>
+          <select id="btTpSel">
+            <option value="1.5" ${Number(p.tp_r) === 1.5 ? 'selected' : ''}>1.5R</option>
+            <option value="2" ${Number(p.tp_r) === 2 ? 'selected' : ''}>2.0R（默认）</option>
+            <option value="2.5" ${Number(p.tp_r) === 2.5 ? 'selected' : ''}>2.5R</option>
+            <option value="3" ${Number(p.tp_r) === 3 ? 'selected' : ''}>3.0R</option>
+          </select>
+        </label>
+        <label class="bt-chk">
+          <input id="btSkipBtcChk" type="checkbox" ${p.skip_btc_long ? 'checked' : ''}>
+          <span>BTC 不做多纪律</span>
+        </label>
+      </div>
+    `;
+
+    if (S.backtestLoading || !bt) {
+      mount.innerHTML = `${controlsHtml}<div class="bt-loading">⏳ 正在逐根回放过去 ${p.days} 天全盘 4H × 15M 历史 K 线（零前视计算中，约 1–3 秒）…</div>`;
+      mount.classList.remove('hidden');
+      return;
+    }
+
+    const meta = bt.meta || {};
+    const ov = bt.overall || {};
+    const dirL = bt.byDirection?.long || {};
+    const dirS = bt.byDirection?.short || {};
+    const groups = bt.byGroup || [];
+    const sectors = bt.bySector || [];
+    const cats = bt.byCategory || [];
+    const allAssets = bt.byAsset || [];
+    const curve = bt.equityCurve || [];
+    const recent = bt.recentTrades || [];
+
+    const filteredAssets = allAssets.filter((a) => {
+      if (S.backtestAssetFilter !== 'ALL' && a.group !== S.backtestAssetFilter) return false;
+      const q = (S.backtestAssetQuery || '').trim().toUpperCase();
+      if (q && !a.symbol.toUpperCase().includes(q) && !(a.name || '').toUpperCase().includes(q) && !(a.sectorLabel || '').toUpperCase().includes(q)) return false;
+      return true;
+    });
+
+    const grpRows = groups.map((g) => `
+      <tr>
+        <td><strong>${esc(g.label)}</strong> <span class="muted">(${g.symbolCount}只)</span></td>
+        <td class="mono">${g.total}</td>
+        <td class="mono">${g.win}/${g.loss}/${g.flat}</td>
+        <td class="mono">${g.winRate}%</td>
+        <td class="mono"><span class="rl-out ${g.netR >= 0 ? 'win' : 'loss'}">${fmtR(g.netR)}</span></td>
+        <td class="mono muted">${fmtPct(g.netPct)}</td>
+        <td class="mono">${g.avgR >= 0 ? '+' : ''}${Number(g.avgR).toFixed(2)}R</td>
+        <td class="mono">${g.profitFactor}</td>
+      </tr>
+    `).join('');
+
+    const catRows = cats.map((c) => `
+      <tr>
+        <td><strong>${esc(c.category)}</strong></td>
+        <td class="mono">${c.total}</td>
+        <td class="mono">${c.win}/${c.loss}/${c.flat}</td>
+        <td class="mono">${c.winRate}%</td>
+        <td class="mono"><span class="rl-out ${c.netR >= 0 ? 'win' : 'loss'}">${fmtR(c.netR)}</span></td>
+        <td class="mono">${c.avgR >= 0 ? '+' : ''}${Number(c.avgR).toFixed(2)}R</td>
+      </tr>
+    `).join('');
+
+    const secRows = sectors.map((s) => `
+      <tr>
+        <td><strong>${esc(s.label)}</strong> <span class="muted">(${s.symbolCount})</span></td>
+        <td class="mono">${s.total}</td>
+        <td class="mono">${s.win}/${s.loss}/${s.flat}</td>
+        <td class="mono">${s.winRate}%</td>
+        <td class="mono"><span class="rl-out ${s.netR >= 0 ? 'win' : 'loss'}">${fmtR(s.netR)}</span></td>
+        <td class="mono muted">${fmtPct(s.netPct)}</td>
+        <td class="mono">${s.avgR >= 0 ? '+' : ''}${Number(s.avgR).toFixed(2)}R</td>
+      </tr>
+    `).join('');
+
+    const assetRows = filteredAssets.map((a) => `
+      <tr class="rl-row" data-bt-sym="${esc(a.symbol)}" title="点击打开 ${esc(a.symbol)} 四联 K 线图">
+        <td class="mono"><strong>${esc(a.symbol)}</strong> <span class="muted" style="font-family:inherit">${esc(a.name)}</span></td>
+        <td><span class="bt-grp-tag g-${esc(a.group)}">${esc(a.sectorLabel)}</span></td>
+        <td class="mono">${a.total}</td>
+        <td class="mono">${a.win}/${a.loss}/${a.flat}</td>
+        <td class="mono">${a.winRate}%</td>
+        <td class="mono"><span class="rl-out ${a.netR > 0 ? 'win' : (a.netR < 0 ? 'loss' : 'flat')}">${fmtR(a.netR)}</span></td>
+        <td class="mono muted">${fmtPct(a.netPct)}</td>
+        <td class="mono">${a.avgR >= 0 ? '+' : ''}${Number(a.avgR).toFixed(2)}R</td>
+      </tr>
+    `).join('');
+
+    const recentRows = recent.slice(0, 80).map((r) => {
+      const dirCls = r.direction === 'short' ? 'sell' : 'buy';
+      const outCls = r.outcome === 'win' ? 'win' : (r.outcome === 'loss' ? 'loss' : 'flat');
+      const outTxt = r.outcome === 'win' ? `✓ ${fmtR(r.pnl_r)}` : (r.outcome === 'loss' ? '✕ -1.0R' : '➖ 平');
+      return `
+        <tr class="rl-row" data-bt-sym="${esc(r.symbol)}">
+          <td class="mono">${esc(r.trade_date)} ${esc(r.close_time_cn.slice(6))}</td>
+          <td class="mono"><strong>${esc(r.symbol)}</strong></td>
+          <td><span class="bt-grp-tag g-${esc(r.group)}">${esc(r.group_label.slice(0, 4))}</span></td>
+          <td><span class="rl-dir ${dirCls}">${r.direction === 'short' ? '空' : '多'}</span>${r.aligned_4h ? ' <span class="rl-al">4H</span>' : ''}</td>
+          <td class="rl-pat">${esc(r.signal_cat)} · ${esc(r.pattern_15m)}</td>
+          <td class="mono">${fmtPrice(r.entry_price)}</td>
+          <td class="mono muted">${fmtPrice(r.sl_price)} <small>(${r.risk_pct}%)</small></td>
+          <td class="mono">${fmtPrice(r.exit_price)}</td>
+          <td class="mono"><span class="rl-out ${outCls}">${outTxt}</span> <small class="muted">${fmtPct(r.pnl_pct)}</small></td>
+        </tr>
+      `;
+    }).join('');
+
+    mount.innerHTML = `
+      ${controlsHtml}
+      <div class="bt-meta-bar">
+        <span>区间：<b>${esc(meta.startDate)}</b> → <b>${esc(meta.endDate)}</b>（${ov.activeDays || 0} 个有信号交易日）</span>
+        <span>扫描标的：<b>${meta.symbolCount || 0}</b> 只（${meta.activeSymbolCount || 0} 只触发信号）</span>
+        <span>耗时：<b>${meta.elapsedMs || 0} ms</b></span>
+      </div>
+      <div class="bt-kpi-grid">
+        <div class="rl-kpi ${ov.netR >= 0 ? 'pos' : 'neg'}">
+          <span>总净盈亏 (Net P&amp;L)</span>
+          <strong>${fmtR(ov.netR)}</strong>
+          <small>累计单利 ${fmtPct(ov.netPct)} · TP ${meta.tpR}R</small>
+        </div>
+        <div class="rl-kpi">
+          <span>真实单仓 &amp; 胜率</span>
+          <strong>${ov.total} 笔 · ${ov.winRate}%</strong>
+          <small>${ov.win}赢 / ${ov.loss}亏 / ${ov.flat}平（滤除 ${ov.ignoredCount || 0} 重叠）</small>
+        </div>
+        <div class="rl-kpi ${ov.avgR >= 0 ? 'pos' : 'neg'}">
+          <span>单笔期望 / 盈亏因子</span>
+          <strong>${ov.avgR >= 0 ? '+' : ''}${Number(ov.avgR || 0).toFixed(2)}R</strong>
+          <small>Profit Factor: ${ov.profitFactor || 0}</small>
+        </div>
+        <div class="rl-kpi neg">
+          <span>最大回撤 (Max DD)</span>
+          <strong>${Number(ov.maxDrawdownR || 0).toFixed(1)}R</strong>
+          <small>${ov.bestDay ? `最佳 ${ov.bestDay.date.slice(5)} ${fmtR(ov.bestDay.dayR)}` : ''}${ov.worstDay ? ` · 最差 ${ov.worstDay.date.slice(5)} ${fmtR(ov.worstDay.dayR)}` : ''}</small>
+        </div>
+        <div class="rl-kpi">
+          <span>多空方向对照</span>
+          <strong style="font-size:13.5px">多 ${fmtR(dirL.netR)} / 空 ${fmtR(dirS.netR)}</strong>
+          <small>多 ${dirL.total || 0}笔(${dirL.winRate || 0}%) · 空 ${dirS.total || 0}笔(${dirS.winRate || 0}%)</small>
+        </div>
+      </div>
+
+      <div class="bt-chart-box">
+        <div class="bt-chart-head">
+          <strong>📈 累计收益曲线（按交易日 R 净值 + 每日盈亏柱）</strong>
+          <span class="muted" style="font-size:11.5px">绿/红面积为累计 R，下方柱子为当日净 R</span>
+        </div>
+        <div id="btEquityChart" class="bt-equity-canvas"></div>
+      </div>
+
+      <div class="wk-grid">
+        <div>
+          <h3>一、三大资产类别对比（宏观 vs ETF vs 个股）</h3>
+          <div class="rl-table-wrap" style="max-height:260px">
+            <table class="rl-table">
+              <thead><tr><th>大类</th><th>笔数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th><th>净 %</th><th>期望</th><th>PF</th></tr></thead>
+              <tbody>${grpRows || '<tr><td colspan="8" class="muted">暂无数据</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>二、按 15M 信号形态拆解</h3>
+          <div class="rl-table-wrap" style="max-height:260px">
+            <table class="rl-table">
+              <thead><tr><th>形态分类</th><th>笔数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th><th>期望</th></tr></thead>
+              <tbody>${catRows || '<tr><td colspan="6" class="muted">暂无数据</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3>三、9 大赛道与宏观/ETF 细分表现</h3>
+        <div class="rl-table-wrap" style="max-height:340px">
+          <table class="rl-table">
+            <thead><tr><th>赛道 / 分组</th><th>笔数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th><th>净 %</th><th>单笔期望</th></tr></thead>
+            <tbody>${secRows}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <div class="rl-filter-bar" style="margin-bottom:8px">
+          <h3 style="margin:0">四、全标的盈亏排行榜（${filteredAssets.length} 只 · 点击任意行看 4 联 K 线）</h3>
+          <div class="bt-asset-tools">
+            <div class="rl-pills">
+              <button type="button" class="rl-fpill${S.backtestAssetFilter === 'ALL' ? ' on' : ''}" data-bt-af="ALL">全部</button>
+              <button type="button" class="rl-fpill${S.backtestAssetFilter === 'macro' ? ' on' : ''}" data-bt-af="macro">宏观</button>
+              <button type="button" class="rl-fpill${S.backtestAssetFilter === 'etfs' ? ' on' : ''}" data-bt-af="etfs">ETF</button>
+              <button type="button" class="rl-fpill${S.backtestAssetFilter === 'stocks' ? ' on' : ''}" data-bt-af="stocks">个股</button>
+            </div>
+            <input id="btAssetSearch" class="bt-search" type="text" placeholder="搜索代码/赛道…" value="${esc(S.backtestAssetQuery)}">
+          </div>
+        </div>
+        <div class="rl-table-wrap" style="max-height:360px">
+          <table class="rl-table">
+            <thead><tr><th>标的</th><th>赛道</th><th>笔数</th><th>赢/亏/平</th><th>胜率</th><th>净 R</th><th>净 %</th><th>期望</th></tr></thead>
+            <tbody>${assetRows || '<tr><td colspan="8" class="muted" style="text-align:center;padding:12px">无匹配标的</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="bt-trades-details">
+        <summary>📋 查看最近 ${Math.min(80, recent.length)} 笔回测成交明细（共 ${ov.total} 笔，点右上角「📥 导出 Excel」下载全量 CSV）</summary>
+        <div class="rl-table-wrap" style="max-height:360px;margin-top:8px">
+          <table class="rl-table">
+            <thead><tr><th>入场时间</th><th>标的</th><th>大类</th><th>方向</th><th>15M 形态</th><th>Entry</th><th>SL(风险)</th><th>Exit</th><th>P&amp;L</th></tr></thead>
+            <tbody>${recentRows}</tbody>
+          </table>
+        </div>
+      </details>
+    `;
+    mount.classList.remove('hidden');
+
+    mountBacktestEquityChart(curve);
+
+    const syncAndRun = () => {
+      S.backtestParams = {
+        days: Number($('btDaysSel')?.value || 30),
+        mode: $('btModeSel')?.value || 'matrix',
+        universe: $('btUniSel')?.value || 'all',
+        tp_r: Number($('btTpSel')?.value || 2.0),
+        skip_btc_long: Boolean($('btSkipBtcChk')?.checked),
+      };
+      loadBacktest(false);
+    };
+    $('btnBtRun')?.addEventListener('click', () => {
+      S.backtestParams = {
+        days: Number($('btDaysSel')?.value || 30),
+        mode: $('btModeSel')?.value || 'matrix',
+        universe: $('btUniSel')?.value || 'all',
+        tp_r: Number($('btTpSel')?.value || 2.0),
+        skip_btc_long: Boolean($('btSkipBtcChk')?.checked),
+      };
+      loadBacktest(true);
+    });
+    ['btDaysSel', 'btModeSel', 'btUniSel', 'btTpSel', 'btSkipBtcChk'].forEach((id) => {
+      $(id)?.addEventListener('change', syncAndRun);
+    });
+    mount.querySelectorAll('[data-bt-af]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.backtestAssetFilter = b.dataset.btAf;
+        renderBacktestDashboard();
+      });
+    });
+    $('btAssetSearch')?.addEventListener('input', (ev) => {
+      S.backtestAssetQuery = ev.target.value || '';
+      const pos = ev.target.selectionStart || S.backtestAssetQuery.length;
+      renderBacktestDashboard();
+      const inp = $('btAssetSearch');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    });
+    mount.querySelectorAll('[data-bt-sym]').forEach((tr) => {
+      tr.addEventListener('click', () => openZoomModal(tr.dataset.btSym, 'mtf'));
+    });
+  }
+
   function renderManualReviewBox() {
     const mount = $('bfManualReviewMount');
     if (!mount) return;
@@ -3187,12 +3595,14 @@
     const mode = S.briefingMode;
     const isPb = mode === 'playbook';
     const isWk = mode === 'weekly';
+    const isBt = mode === 'backtest';
     const isRev = mode === 'review';
     const isDaily = mode === 'daily';
 
     $('btnShowPlaybook')?.classList.toggle('on', isPb);
     $('btnShowWeekly')?.classList.toggle('on', isWk);
-    $('bfModeSeg')?.classList.toggle('hidden', isPb || isWk);
+    $('btnShowBacktest')?.classList.toggle('on', isBt);
+    $('bfModeSeg')?.classList.toggle('hidden', isPb || isWk || isBt);
     $('bfVerSeg')?.classList.toggle('hidden', !isDaily);
     document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
       b.classList.toggle('on', b.dataset.bfmode === mode);
@@ -3256,12 +3666,21 @@
     const dateBadge = $('bfDateBadge');
     const updTxt = $('bfUpdatedTxt');
     if (dateBadge) {
-      dateBadge.textContent = isPb ? '📖 Playbook' : (isWk ? `📊 ${S.weeklyData?.week || 'Weekly'}` : (S.briefingDate || '--'));
+      dateBadge.textContent = isPb
+        ? '📖 Playbook'
+        : (isWk
+          ? `📊 ${S.weeklyData?.week || 'Weekly'}`
+          : (isBt ? '🧪 Backtest' : (S.briefingDate || '--')));
     }
     if (updTxt) {
       if (isPb) updTxt.textContent = '个人交易系统与赛道逻辑基准（100% 源自你确立的规则）';
       else if (isWk) updTxt.textContent = '周度汇总验证，防止按单日行情过度拟合';
-      else if (isHumanVer) {
+      else if (isBt) {
+        const bm = S.backtestData?.meta;
+        updTxt.textContent = bm
+          ? `${bm.startDate} → ${bm.endDate} · ${bm.symbolCount} 只标的 · 耗时 ${bm.elapsedMs}ms`
+          : '全盘 76 只标的（宏观 + ETF + 个股）零前视回测';
+      } else if (isHumanVer) {
         updTxt.textContent = hasHuman
           ? `人工调整版 · 更新于 ${(cur.human_updated_at || '').replace('T', ' ').slice(0, 19)}`
           : '人工调整版（尚未创建，可从机器原版一键拷贝）';
@@ -3334,8 +3753,9 @@
     }
 
     const canWrite = S.canEdit && (isDaily || isRev);
-    $('btnBriefingCsv')?.classList.toggle('hidden', !(isRev || isWk));
-    $('btnBriefingCopy')?.classList.toggle('hidden', isWk);
+    $('btnBriefingCsv')?.classList.toggle('hidden', !(isRev || isWk || isBt));
+    $('btnBriefingPdf')?.classList.toggle('hidden', isBt);
+    $('btnBriefingCopy')?.classList.toggle('hidden', isWk || isBt);
     $('btnBriefingRegen')?.classList.toggle('hidden', !(canWrite && (!isDaily || !isHumanVer)));
     $('btnBriefingEditToggle')?.classList.toggle('hidden', !canWrite);
     $('btnBriefingSave')?.classList.toggle('hidden', !(canWrite && S.briefingEditing));
@@ -3343,20 +3763,27 @@
       $('btnBriefingEditToggle').textContent = S.briefingEditing ? '👁 预览' : (isDaily && !isHumanVer ? '✍️ 调整计划' : '✎ 编辑');
     }
 
-    $('bfReader').classList.toggle('hidden', isWk || (S.briefingEditing && canWrite));
+    $('bfReader').classList.toggle('hidden', isWk || isBt || (S.briefingEditing && canWrite));
     $('bfEditorWrap').classList.toggle('hidden', !(S.briefingEditing && canWrite));
     if (S.briefingEditing && canWrite) {
       destroyBriefingCharts();
+      destroyBacktestChart();
       $('bfLedgerMount')?.classList.add('hidden');
       $('bfManualReviewMount')?.classList.add('hidden');
       $('bfTitleIn').value = activeTitle;
       $('bfMarkdownIn').value = md;
+    } else if (isBt) {
+      destroyBriefingCharts();
+      $('bfManualReviewMount')?.classList.add('hidden');
+      renderBacktestDashboard();
     } else if (isWk) {
       destroyBriefingCharts();
+      destroyBacktestChart();
       $('bfManualReviewMount')?.classList.add('hidden');
       renderWeeklyDashboard();
     } else {
       destroyBriefingCharts();
+      destroyBacktestChart();
       renderReviewLedger();
       renderManualReviewBox();
       if (isHumanVer && !humanMd) {
@@ -3580,6 +4007,10 @@
         S.briefingDate = S.briefingMode === 'review'
           ? (rvRes.current?.review_date || bfRes.current?.brief_date || S.latestTradingDate)
           : (bfRes.current?.brief_date || rvRes.current?.review_date || S.latestTradingDate);
+      }
+      if (S.briefingMode === 'backtest') {
+        await loadBacktest(false);
+        return;
       }
       if (S.briefingMode === 'weekly') {
         await loadWeeklyReview(S.weeklySelected);
@@ -4074,6 +4505,9 @@
     $('btnShowWeekly')?.addEventListener('click', () => {
       loadWeeklyReview(S.weeklySelected);
     });
+    $('btnShowBacktest')?.addEventListener('click', () => {
+      loadBacktest(false);
+    });
     document.querySelectorAll('#bfModeSeg [data-bfmode]').forEach((b) => {
       b.addEventListener('click', () => {
         const targetMode = b.dataset.bfmode;
@@ -4090,6 +4524,12 @@
       });
     });
     $('btnBriefingCsv')?.addEventListener('click', () => {
+      if (S.briefingMode === 'backtest') {
+        const qs = buildBacktestQueryString(S.backtestParams);
+        window.location.href = `/api/backtest/export-csv?${qs}`;
+        toast('正在下载全盘回测 Excel 兼容 CSV 明细 ✓');
+        return;
+      }
       const qs = S.briefingMode === 'weekly'
         ? `week=${encodeURIComponent(S.weeklyData?.week || '')}`
         : `review_date=${encodeURIComponent(S.briefingDate || S.latestTradingDate || S.today)}`;
@@ -4591,6 +5031,12 @@
       switchView('briefing');
     } else if (rawView === 'weekly') {
       S.briefingMode = 'weekly';
+      switchView('briefing');
+    } else if (rawView === 'backtest') {
+      S.briefingMode = 'backtest';
+      if (params.get('days')) S.backtestParams.days = Number(params.get('days')) || 30;
+      if (params.get('mode')) S.backtestParams.mode = params.get('mode');
+      if (params.get('universe')) S.backtestParams.universe = params.get('universe');
       switchView('briefing');
     } else if (rawView === 'briefing') {
       S.briefingMode = 'daily';

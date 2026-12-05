@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, briefing, db, events, market, morning, mtf, radar, review, signals
+from . import ai, auth, backtest, briefing, db, events, market, morning, mtf, radar, review, signals
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -435,6 +435,66 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "signal": updated,
             "stats": review.compute_ledger_stats(sigs),
         }
+
+    # ---------- Full-Universe Strategy Backtest (Macro + ETFs + 9 Sectors Stocks) ----------
+    @app.get("/api/backtest")
+    def api_backtest(
+        start_date: str = "",
+        end_date: str = "",
+        days: int = 30,
+        universe: str = "all",
+        mode: str = "matrix",
+        tp_r: float = 2.0,
+        max_hold_bars: int = 24,
+        skip_btc_long: bool = True,
+        extended: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """全自选池零前视历史回测（8大宏观 + 11只ETF + 9大赛道个股，默认近 1 个月）。"""
+        return backtest.run_backtest(
+            conn,
+            start_date=start_date,
+            end_date=end_date,
+            days=days,
+            universe=universe,
+            mode=mode,
+            tp_r=tp_r,
+            max_hold_bars=max_hold_bars,
+            skip_btc_long=skip_btc_long,
+            extended=extended,
+            force=force,
+        )
+
+    @app.get("/api/backtest/export-csv")
+    def api_backtest_export_csv(
+        start_date: str = "",
+        end_date: str = "",
+        days: int = 30,
+        universe: str = "all",
+        mode: str = "matrix",
+        tp_r: float = 2.0,
+        max_hold_bars: int = 24,
+        skip_btc_long: bool = True,
+        extended: bool = False,
+    ) -> Response:
+        """导出完整回测交易明细 Excel 兼容 UTF-8 BOM CSV。"""
+        fname, raw = backtest.export_backtest_csv(
+            conn,
+            start_date=start_date,
+            end_date=end_date,
+            days=days,
+            universe=universe,
+            mode=mode,
+            tp_r=tp_r,
+            max_hold_bars=max_hold_bars,
+            skip_btc_long=skip_btc_long,
+            extended=extended,
+        )
+        return Response(
+            content=raw,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     @app.post("/api/command")
     def api_command(req: CommandReq, request: Request) -> dict[str, Any]:

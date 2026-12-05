@@ -1040,6 +1040,54 @@ def test_weekday_guard_dual_briefing_manual_review_and_calendar_pnl(tmp_path: Pa
     assert pkg4.json()["review"]["actual_pnl"] == "$0 (空仓)"
 
 
+def test_full_universe_backtest_engine_and_csv(tmp_path: Path, monkeypatch) -> None:
+    """验证全资产回测引擎：76 只标的清单、零前视回放、净值曲线、大类/形态拆解与 Excel CSV 导出。"""
+    from datetime import datetime
+    from trade_journal import backtest, db, market
+
+    monkeypatch.setenv("TRADE_JOURNAL_DATA", str(tmp_path / "tj_bt"))
+    monkeypatch.delenv("TRADE_JOURNAL_ADMIN_PASSWORD", raising=False)
+    db_file = tmp_path / "tj_bt" / "journal.db"
+
+    uni_all = backtest.build_universe_items("all")
+    assert len(uni_all) >= 70
+    groups = {x["group"] for x in uni_all}
+    assert groups == {"macro", "etfs", "stocks"}
+
+    app = app_mod.create_app(db_file)
+    conn = db.connect(db_file)
+    # 注入 GOLD 的 15m 看跌吞没下跌行情（触发 2R 止盈）
+    base_ts = int(datetime(2026, 12, 4, 10, 0, tzinfo=db.CN).timestamp())
+    bars_15m = []
+    for k in range(55):
+        t = base_ts - (55 - k) * 900
+        px = 3600.0 + k * 2.0
+        bars_15m.append({"time": t, "open": px - 2, "high": px + 3, "low": px - 4, "close": px, "volume": 500})
+    bars_15m.append({"time": base_ts, "open": 3710.0, "high": 3718.0, "low": 3706.0, "close": 3715.0, "volume": 900})
+    bars_15m.append({"time": base_ts + 900, "open": 3716.0, "high": 3720.0, "low": 3688.0, "close": 3692.0, "volume": 1500})
+    for k in range(2, 12):
+        px = 3688.0 - k * 14.0
+        bars_15m.append({"time": base_ts + k * 900, "open": px + 4, "high": px + 6, "low": px - 6, "close": px - 2, "volume": 800})
+    market.save_candles(conn, "GOLD", "15m", bars_15m, yahoo_sym="GC=F", exchange="CMX")
+    conn.close()
+
+    client = TestClient(app)
+    r = client.get("/api/backtest?start_date=2026-12-01&end_date=2026-12-05&mode=matrix&universe=all")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["meta"]["symbolCount"] == len(uni_all)
+    assert data["overall"]["total"] >= 1
+    assert data["overall"]["netR"] >= 1.5
+    assert len(data["equityCurve"]) >= 1
+    assert any(g["group"] == "macro" and g["total"] >= 1 for g in data["byGroup"])
+
+    rcsv = client.get("/api/backtest/export-csv?start_date=2026-12-01&end_date=2026-12-05&mode=matrix&universe=all")
+    assert rcsv.status_code == 200
+    assert rcsv.content.startswith(b"\xef\xbb\xbf")
+    assert "P&L (R)".encode("utf-8") in rcsv.content
+
+
+
 
 
 
