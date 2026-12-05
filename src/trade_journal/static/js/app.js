@@ -2499,7 +2499,7 @@
           </div>
         </div>
       `);
-      if (bf.summary) planRows.push(`<div class="muted" style="font-size:12px">${esc(bf.summary.slice(0, 180))}</div>`);
+      if (bf.summary) planRows.push(`<div class="muted" style="font-size:12px">${esc(bf.summary.replace(/[*`]/g, '').slice(0, 180))}</div>`);
       if (bf.has_human_version && bf.human_preview) {
         planRows.push(`<div class="pkg-human-note"><b>✍️ 人工调整摘要：</b>${esc(bf.human_preview.replace(/[#>*`]/g, '').slice(0, 140))}</div>`);
       }
@@ -2512,7 +2512,7 @@
     const reviewParts = [];
     if (rv) {
       reviewParts.push(`<div><strong>${esc(rv.title)}</strong></div>`);
-      if (rv.summary) reviewParts.push(`<div class="muted" style="font-size:12px">${esc(rv.summary.slice(0, 180))}</div>`);
+      if (rv.summary) reviewParts.push(`<div class="muted" style="font-size:12px">${esc(rv.summary.replace(/[*`]/g, '').slice(0, 180))}</div>`);
       if (rv.manual_review) {
         reviewParts.push(`<div class="pkg-manual-quote"><b>✍️ 我的手动复盘：</b>${esc(rv.manual_review.slice(0, 260))}${rv.manual_review.length > 260 ? '…' : ''}</div>`);
       } else {
